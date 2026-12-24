@@ -14,7 +14,7 @@ pub enum How {
     Read = 0,
     MayChange = 1, // we can't be sure
     Change = 2,
-    Make = 3, // where the value is made: Self { zoom: 1.0 }
+    Make = 3, // where the value is made: Self { total: 1 }
 }
 
 // what the code around it says
@@ -75,12 +75,12 @@ impl<'a> Uses<'a> {
         self.seen.insert(place, seen);
     }
 
-    // Action::Undo: the last name is what counts
+    // Order::Paid: the last name is what counts
     fn path(&mut self, path: &Path, seen: Seen) {
         if let Some(last) = path.segments.last() { self.note(&last.ident, seen); }
     }
 
-    // self.frame.zoom = 2.0 changes `zoom`, and with it `frame`
+    // self.cart.total = 2 changes `total`, and with it `cart`
     fn place(&mut self, e: &Expr, seen: Seen) {
         match e {
             Expr::Field(f) => {
@@ -139,7 +139,7 @@ impl<'ast> Visit<'ast> for Uses<'_> {
                 self.path(&s.path, Seen::Make);
                 for field in &s.fields {
                     if field.colon_token.is_some() { self.give(&field.expr); }
-                    self.note(&field.member, Seen::Make); // last: in Self { zoom } both are in the same place
+                    self.note(&field.member, Seen::Make); // last: in Self { total } both are in the same place
                 }
                 if let Some(rest) = &s.rest { self.visit_expr(rest); }
             }

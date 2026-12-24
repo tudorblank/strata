@@ -27,7 +27,7 @@ pub struct RustAnalyzer {
 }
 
 impl RustAnalyzer {
-    pub fn start(root: &Path, work: &Path) -> Result<Self, String> {
+    pub fn start(root: &Path, work: &Path, careful: bool) -> Result<Self, String> {
         let program = program();
         let mut process = Command::new(&program)
             .current_dir(root)
@@ -53,7 +53,8 @@ impl RustAnalyzer {
                 "general": { "positionEncodings": ["utf-8"] }, // columns in bytes, like the rest of Strata
                 "experimental": { "serverStatusNotification": true },
             },
-            "initializationOptions": { "checkOnSave": false },
+            // build.rs and #[derive] are programs, and they run while it reads
+            "initializationOptions": { "checkOnSave": false, "cargo": { "buildScripts": { "enable": !careful } }, "procMacro": { "enable": !careful } },
         })])?;
         let can = &hello[0]["capabilities"];
         if can["positionEncoding"] != "utf-8" { return Err("this rust-analyzer is too old".into()) }

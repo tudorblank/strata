@@ -268,7 +268,7 @@ The SCIP format is also moving: `range` and `enclosing_range` are now marked as 
 - The categories are `WRITE`, `READ`, `IMPORT`, `TEST`. Only locals and fields get read or write. [source] [search.rs, L134](https://github.com/rust-lang/rust-analyzer/blob/ccf1f4271bd2c72c4e70e963361b5c093e00cbbf/crates/ide-db/src/search.rs#L134)
 - The rule: go up from the name to the first binary expression. If it is an assignment and the name lies inside its left side, it is a write. Anything else is a read. The code says "This is not terribly accurate". [source] [search.rs, L1393](https://github.com/rust-lang/rust-analyzer/blob/ccf1f4271bd2c72c4e70e963361b5c093e00cbbf/crates/ide-db/src/search.rs#L1393)
 
-What follows from that rule (read from code. Later tried on Komal: see "What we measured ourselves" in [the overview](00_overview_and_comparison.md)):
+What follows from that rule (read from code. Later tried on a real project: see "What we measured ourselves" in [the overview](00_overview_and_comparison.md)):
 
 | Code | Answer | Really |
 |---|---|---|
@@ -423,4 +423,4 @@ Keep three answers for a field use, not two: **reads**, **changes**, **may chang
 - Whether RustRover draws diagrams of Rust types, or marks field reads and writes.
 - How the installed rust-analyzer differs from the code read here (2026-12-24).
 - Whether anyone asked for read/write roles or tuple field definitions in SCIP. The search found nothing, which is not proof.
-- The table in B2 comes from reading the rule. Only assignments, `&mut` and methods like `push` were tried, on Komal.
+- The table in B2 comes from reading the rule. Only assignments, `&mut` and methods like `push` were tried.

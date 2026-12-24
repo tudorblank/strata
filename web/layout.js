@@ -7,7 +7,7 @@ const COUNT = 44; // room on the right of a member, for how often it's used
 // -> the tree of boxes: folders > files > types > impl blocks > tiles.
 // `memory`: which column everything was in the last time. You remember where things are, so they stay
 export function layout(map, charWidth, showTests, memory = {}) {
-  memory.columns ??= {}; memory.rows ??= {};
+  memory.columns ??= {}; memory.levels ??= {};
   const files = map.files.map((file, id) => ({ kind: 'file', id, name: file.name, note: file.note, file, tiles: [] }));
   map.tiles.forEach((tile, id) => {
     tile.id = id;
@@ -29,7 +29,7 @@ export function layout(map, charWidth, showTests, memory = {}) {
   for (const folder of all) pack(folder, 130, 60, 1.45, memory.columns, folder.name + '/');
 
   const arrows = folderArrows(map, showTests);
-  const size = placeFolders(all, arrows, start && map.files[start.file].folder, memory.rows);
+  const size = placeFolders(all, arrows, start && map.files[start.file].folder, memory.levels);
   for (const folder of all) place(folder, folder.x, folder.y, null, charWidth);
   return { folders: all, arrows, inside: fileArrows(map), ...size };
 }
@@ -81,6 +81,8 @@ function tileSize(tile, charWidth) {
 function pack(box, gap, pad, shape, columns, key, header = 0, least = 0) {
   const list = box.children;
   const names = named(list), before = columns[key];
+  // on the whole map a folder is a card, so there its shape matters more
+  const care = box.kind === 'folder' ? 1.2 : 0.6;
   const tallest = Math.max(...list.map(c => c.h));
   const total = list.reduce((sum, c) => sum + c.h + gap, 0);
   let best = null;
@@ -93,26 +95,46 @@ function pack(box, gap, pad, shape, columns, key, header = 0, least = 0) {
       split.at(-1).push(child);
       y += child.h + gap;
     }
-    const tried = stack(split, gap, shape);
+    const tried = stack(split, gap, shape, care);
     if (!best || tried.cost < best.cost) best = tried;
   }
   if (before) {
     const split = [];
     let column = 0; // something new goes below what's written above it
     list.forEach((child, i) => { column = before[names[i]] ?? column; (split[column] ??= []).push(child); });
-    const same = stack(split.filter(Boolean), gap, shape);
-    if (same.cost < best.cost * 1.8) best = same;
+    const same = stack(split.filter(Boolean), gap, shape, care);
+    if (same.cost < best.cost * 1.35) best = same;
   }
   columns[key] = {};
   best.split.forEach((column, number) => { for (const child of column) columns[key][names[list.indexOf(child)]] = number; });
   box.header = header || Math.min(150, Math.max(40, 0.075 * Math.sqrt(best.w * best.high)));
-  box.w = Math.max(best.w, least) + pad * 2;
+  box.w = best.w + pad * 2;
   box.h = best.high + box.header + pad;
   for (const [child, [x, y]] of best.spots) { child.x = x + pad; child.y = y + box.header; }
+  box.columns = best.split.filter(c => c.length);
+  for (const column of box.columns) { const w = Math.max(...column.map(c => c.w)); for (const child of column) widen(child, w); }
+  widen(box, Math.max(best.w, least) + pad * 2);
+}
+
+// as wide as its column, and what's in it along with it: no holes next to a narrow one. A small file doesn't become
+// a huge empty one: it stops at one and a half times its size
+function widen(box, w) {
+  if (box.kind === 'file') w = Math.min(w, box.w * 1.5);
+  const more = w - box.w;
+  if (more < 0.5) return;
+  box.w = w;
+  if (!box.columns) return;
+  const widths = box.columns.map(column => Math.max(...column.map(c => c.w))), all = widths.reduce((sum, n) => sum + n, 0);
+  let moved = 0;
+  box.columns.forEach((column, i) => {
+    const part = more * widths[i] / all;
+    for (const child of column) { child.x += moved; widen(child, widths[i] + part); }
+    moved += part;
+  });
 }
 
 // the columns next to each other. `cost`: how much room it takes, and how odd its shape is
-function stack(split, gap, shape) {
+function stack(split, gap, shape, care) {
   const spots = new Map();
   let x = 0, high = 0;
   for (const column of split) {
@@ -122,7 +144,7 @@ function stack(split, gap, shape) {
     x += Math.max(...column.map(c => c.w)) + gap;
   }
   const w = x - gap;
-  return { split, spots, w, high, cost: w * high * (1 + 1.2 * Math.abs(Math.log(w / high / shape))) };
+  return { split, spots, w, high, cost: w * high * (1 + care * Math.abs(Math.log(w / high / shape))) };
 }
 
 // a name for each, to find it again next time. Twice the same name: the second one gets a number
@@ -162,6 +184,32 @@ function folderArrows(map, showTests) {
   return [...count].map(([key, times]) => { const [from, to] = key.split('\n'); return { from, to, times }; });
 }
 
+// a uses b, b uses c, c uses a: nobody is on top. The arrows used most decide who goes above who. One that would close
+// the circle doesn't count, and neither does one that only makes a taller tower of folders that all use each other
+function untangled(arrows, folders) {
+  const next = new Map(folders.map(f => [f.name, []])), before = new Map(folders.map(f => [f.name, []]));
+  const known = arrows.filter(a => next.has(a.from) && next.has(a.to));
+  for (const a of known) next.get(a.from).push(a.to);
+  const reach = name => { const seen = new Set([name]); for (const at of seen) for (const n of next.get(at)) seen.add(n); return seen; };
+  const all = new Map(folders.map(f => [f.name, reach(f.name)]));
+  const circle = a => all.get(a.to).has(a.from);
+  for (const list of next.values()) list.length = 0;
+
+  const add = a => { next.get(a.from).push(a.to); before.get(a.to).push(a.from); return a; };
+  // how many are below it, or above it
+  const deep = (name, ways, seen = new Map()) => {
+    if (!seen.has(name)) seen.set(name, Math.max(0, ...ways.get(name).map(n => 1 + deep(n, ways, seen))));
+    return seen.get(name);
+  };
+  const kept = known.filter(a => !circle(a)).map(add);
+  const seen = new Map(), most = Math.max(Math.ceil(Math.sqrt(folders.length * 1.5)) - 1, ...folders.map(f => deep(f.name, next, seen)));
+  for (const a of known.filter(circle).sort((a, b) => b.times - a.times)) {
+    if (reach(a.to).has(a.from) || deep(a.from, before) + 1 + deep(a.to, next) > most) continue;
+    kept.push(add(a));
+  }
+  return kept;
+}
+
 // who uses others goes above who is used, so the map reads from top to bottom
 function placeFolders(folders, arrows, start, before) {
   // how many steps from where the program starts
@@ -172,7 +220,7 @@ function placeFolders(folders, arrows, start, before) {
   const step = name => steps.get(name) ?? 0;
   // two that use each other: the one closer to the start goes above. The same? Then the one that uses more
   const above = (a, b) => step(a.from) - step(a.to) || b.times - a.times || (a.from < a.to ? -1 : 1);
-  const strong = arrows.filter(a => !arrows.some(b => b.from === a.to && b.to === a.from && above(a, b) > 0));
+  const strong = untangled(arrows.filter(a => !arrows.some(b => b.from === a.to && b.to === a.from && above(a, b) > 0)), folders);
   const row = new Map(folders.map(f => [f.name, 0]));
   for (let round = 0; round < folders.length; round++) {
     for (const { from, to } of strong) {
@@ -183,24 +231,37 @@ function placeFolders(folders, arrows, start, before) {
   for (const { name } of folders) row.set(name, before[name]);
   const rows = [];
   for (const folder of folders) (rows[row.get(folder.name)] ??= []).push(folder);
-  const used = rows.filter(Boolean);
+  // a very long row makes everything tiny: it goes on below
+  const most = Math.max(6, Math.ceil(Math.sqrt(folders.length * 2)));
+  const used = rows.filter(Boolean).flatMap(list => {
+    const parts = Math.ceil(list.length / most), size = Math.ceil(list.length / parts);
+    return Array.from({ length: parts }, (_, i) => list.slice(i * size, (i + 1) * size));
+  });
 
-  // small folders still need room for their name and sentence. Making them bigger makes the map
-  // bigger, so a few rounds
+  // A small folder still needs room for its name. It doesn't just get a bigger box: what's in it grows along, so a box
+  // always fits its contents. Bigger boxes make the map bigger, so a few rounds. It never settles? Then they get less
   const wide = list => list.reduce((sum, f) => sum + f.w + gap, -gap);
   const high = list => Math.max(...list.map(f => f.h));
+  const own = new Map(folders.map(f => [f, [f.w, f.h]]));
   let gap = 0, width = 0, height = 0;
-  for (let round = 0; round < 6; round++) {
-    width = Math.max(...used.map(wide));
-    height = used.reduce((sum, list) => sum + high(list) + gap, -gap);
-    const screen = Math.max(width, height * 1.4);
-    gap = screen * 0.034;
-    for (const folder of folders) {
-      const w = Math.max(folder.w, screen * 0.15), h = Math.max(folder.h, screen * 0.072);
-      for (const child of folder.children) child.x += (w - folder.w) / 2;
-      folder.w = w; folder.h = h;
+  for (let part = 1, settled = false; !settled && part > 0.05; part *= 0.85) {
+    for (const [f, [w, h]] of own) { f.w = w; f.h = h; }
+    gap = 0;
+    for (let round = 0, before = 0; round < 14 && !settled; round++) {
+      width = Math.max(...used.map(wide));
+      height = used.reduce((sum, list) => sum + high(list) + gap, -gap);
+      const screen = Math.max(width, height * 1.4);
+      settled = screen < before * 1.02;
+      before = screen;
+      gap = screen * 0.034 * part;
+      for (const [f, [w, h]] of own) {
+        const least = [screen * 0.15 * part, screen * 0.072 * part], a = least[0] / w, b = least[1] / h;
+        f.k = Math.max(1, Math.min(Math.max(a, b), 1.6 * Math.min(a, b))); // a very long one doesn't have to be as wide as the others
+        f.w = Math.max(w * f.k, least[0] * 0.7); f.h = Math.max(h * f.k, least[1] * 0.7);
+      }
     }
   }
+  for (const [f, [w, h]] of own) f.shift = [(f.w - w * f.k) / 2, (f.h - h * f.k) / 2];
   width = Math.max(...used.map(wide));
   let y = 0;
   for (const list of used) {
@@ -211,9 +272,11 @@ function placeFolders(folders, arrows, start, before) {
   return { w: width, h: y - gap };
 }
 
-// from "inside its parent" to "on the map"
+// from "inside its parent" to "on the map". `k`: how much bigger everything in this folder is drawn
 function place(box, x, y, parent, charWidth) {
   box.x = x; box.y = y; box.parent = parent;
+  if (parent) { box.k = parent.k; box.w *= box.k; box.h *= box.k; }
+  if (box.header) box.header *= box.k;
   if (box.tile) {
     box.tile.box = box;
     box.fresh = box.tile.changed.length + box.tile.removed.length > 0;
@@ -222,7 +285,8 @@ function place(box, x, y, parent, charWidth) {
     box.legible = Math.max(5 / (0.75 * box.h), (box.name.length * 3.05 + 6) / box.w);
     return;
   }
-  for (const child of box.children) place(child, x + child.x, y + child.y, box, charWidth);
+  const [right, down] = box.shift ?? [0, 0];
+  for (const child of box.children) place(child, x + right + child.x * box.k, y + down + child.y * box.k, box, charWidth);
   box.fresh = box.children.some(c => c.fresh);
   box.legible = Math.max(10 / box.h, (box.name.length * 4.2 + 20) / box.w);
   // it opens when you can read the names of most of what's inside, not at a fixed size
@@ -233,16 +297,16 @@ function place(box, x, y, parent, charWidth) {
 
 // a member gets the whole row, unless it shares its line with others: struct Id(u32), Pan { by: f32 }
 function memberBoxes(box, charWidth) {
-  const { members } = box.tile;
+  const { members } = box.tile, { k } = box;
   const shares = m => m.inside != null || m.from[0] === ownLine(box.tile) || members.some(o => o !== m && o.inside == null && o.from[0] <= m.to[0] && o.to[0] >= m.from[0]);
   return members.map((member, number) => {
     const row = !shares(member), one = member.from[0] === member.to[0];
     return {
       kind: 'member', name: member.name, member, number, row, parent: box,
-      x: box.x + (row || !one ? 0 : PAD + member.from[1] * charWidth - 3),
-      w: row || !one ? box.w : (member.to[1] - member.from[1]) * charWidth + 6,
-      y: box.y + TOP + member.from[0] * LINE,
-      h: (member.to[0] - member.from[0] + 1) * LINE,
+      x: box.x + (row || !one ? 0 : PAD + member.from[1] * charWidth - 3) * k, k,
+      w: row || !one ? box.w : ((member.to[1] - member.from[1]) * charWidth + 6) * k,
+      y: box.y + (TOP + member.from[0] * LINE) * k,
+      h: (member.to[0] - member.from[0] + 1) * LINE * k,
     };
   });
 }
@@ -251,4 +315,4 @@ function memberBoxes(box, charWidth) {
 const ownLine = tile => tile.code.findIndex(line => !/^\s*(\/\/|#\[)/.test(line));
 
 // one line of a tile, to point an arrow at
-export const spot = (tile, line) => ({ kind: 'spot', parent: tile.box, x: tile.box.x, w: tile.box.w, y: tile.box.y + TOP + line * LINE, h: LINE });
+export const spot = (tile, line) => ({ kind: 'spot', parent: tile.box, x: tile.box.x, w: tile.box.w, k: tile.box.k, y: tile.box.y + (TOP + line * LINE) * tile.box.k, h: LINE * tile.box.k });

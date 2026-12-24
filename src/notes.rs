@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 // what the code can't say about itself, written by hand in strata/notes/<project>.txt:
-//   gpu = Puts the pixels on screen
-//   gpu/composer.rs = ...
-//   Project::apply = ...
-//   CanvasPanel::draw -> CanvasCallback::prepare = egui calls it later
+//   shop = Everything about buying
+//   shop/cart.rs = ...
+//   Cart::add = ...
+//   Page::show -> Button::clicked = the library calls it later
 //   never utils -> app = why not
-//   tour: From the mouse to the screen
-//   > Input::gate = Every event comes in here
+//   tour: From the cart to your door
+//   > Cart::pay = It starts here
 #[derive(Default)]
 pub struct Notes {
     pub texts: BTreeMap<String, String>,
@@ -58,10 +58,10 @@ mod tests {
 
     #[test]
     fn reads_every_kind_of_note() {
-        let notes = Notes::parse("# no\ngpu = Draws\nA::b -> C::d = later\nnever utils -> * = plain\ntour: One\n> A::b = first, x = 1\n  > gpu = then\n");
-        assert_eq!(notes.texts["gpu"], "Draws");
+        let notes = Notes::parse("# no\nshop = Sells\nA::b -> C::d = later\nnever utils -> * = plain\ntour: One\n> A::b = first, x = 1\n  > shop = then\n");
+        assert_eq!(notes.texts["shop"], "Sells");
         assert_eq!(notes.arrows, [("A::b".into(), "C::d".into(), "later".into())]);
         assert_eq!(notes.rules, [("utils".into(), "*".into(), "plain".into())]);
-        assert_eq!(notes.tours, [("One".into(), vec![("A::b".into(), "first, x = 1".into()), ("gpu".into(), "then".into())])]);
+        assert_eq!(notes.tours, [("One".into(), vec![("A::b".into(), "first, x = 1".into()), ("shop".into(), "then".into())])]);
     }
 }

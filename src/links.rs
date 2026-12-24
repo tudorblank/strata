@@ -14,7 +14,7 @@ pub struct Link {
     pub line: usize,
     pub from: usize, // bytes
     pub to: usize,
-    pub targets: Vec<Target>, // `Self { zoom }` means two things: the variable and the member
+    pub targets: Vec<Target>, // `Self { total }` means two things: the variable and the member
     pub call: bool,
 }
 
@@ -37,7 +37,11 @@ const OPERATORS: [&str; 24] = ["+", "-", "*", "/", "%", "^", "&", "|", "<<", ">>
 
 // asks where every name leads. Keeps rust-analyzer for the next time
 #[derive(Default)]
-pub struct Reader { running: Option<(RustAnalyzer, u64)> }
+pub struct Reader {
+    pub careful: bool, // doesn't run the project's build.rs and macros
+    pub known: Option<HashSet<String>>, // files we couldn't read the last time. None: there was no last time
+    running: Option<(RustAnalyzer, u64)>,
+}
 
 impl Reader {
     pub fn read(&mut self, root: &Path, files: &[File]) -> Result<HashMap<String, Links>, String> {
@@ -45,7 +49,7 @@ impl Reader {
         let setup = setup(root);
         let (mut it, setup) = match self.running.take() {
             Some((it, same)) if same == setup => (it, setup),
-            _ => (RustAnalyzer::start(root, &work_folder(root)?)?, setup),
+            _ => (RustAnalyzer::start(root, &work_folder(root)?, self.careful)?, setup),
         };
         let links = read(&mut it, files)?; // failed? Then it isn't kept, and the next save starts a new one
         self.running = Some((it, setup));
@@ -57,11 +61,14 @@ fn read(it: &mut RustAnalyzer, files: &[File]) -> Result<HashMap<String, Links>,
     it.update(files.iter().map(|f| (f.path.as_str(), f.text.as_str())))?;
     let tokens = it.ask("textDocument/semanticTokens/full", files.iter().map(|f| it.about(&f.path, None)).collect())?;
 
+    // a file that's part of nothing: switched off
+    let homes = it.ask("experimental/parentModule", files.iter().map(|f| it.about(&f.path, Some((0, 0)))).collect())?;
+
     let mut found = HashMap::new();
     let (mut places, mut questions) = (Vec::new(), Vec::new());
-    let (mut unknown, mut known) = (HashMap::new(), HashMap::new()); // file -> how many names
-    for (file, tokens) in files.iter().zip(&tokens) {
+    for ((file, tokens), home) in files.iter().zip(&tokens).zip(&homes) {
         let links: &mut Links = found.entry(file.path.clone()).or_default();
+        links.off = home.as_array().is_none_or(|h| h.is_empty());
         let lines: Vec<&str> = file.text.lines().collect();
         let (mut line, mut from) = (0, 0);
         let numbers: Vec<usize> = tokens["data"].as_array().into_iter().flatten().filter_map(|n| n.as_u64().map(|n| n as usize)).collect();
@@ -78,7 +85,6 @@ fn read(it: &mut RustAnalyzer, files: &[File]) -> Result<HashMap<String, Links>,
 
             let text = lines.get(line).and_then(|l| l.get(from..to)).unwrap_or_default();
             let operator = OPERATORS.contains(&text);
-            if word == "unresolvedReference" { *unknown.entry(file.path.as_str()).or_insert(0) += 1; }
             if !operator && !NAMES.contains(&word) { continue }
             questions.push(it.about(&file.path, Some((line, from))));
             places.push((file.path.clone(), line, from, to, operator || word == "method" || word == "function"));
@@ -88,7 +94,6 @@ fn read(it: &mut RustAnalyzer, files: &[File]) -> Result<HashMap<String, Links>,
     let answers = it.ask("textDocument/definition", questions)?;
     for ((path, line, from, to, call), answer) in places.into_iter().zip(&answers) {
         let mut targets: Vec<Target> = Vec::new();
-        if answer.as_array().is_some_and(|a| !a.is_empty()) { *known.entry(path.clone()).or_insert(0) += 1; }
         for place in answer.as_array().into_iter().flatten() {
             let Some(file) = place["uri"].as_str().and_then(|uri| it.path(uri)) else { continue }; // a library
             let start = &place["range"]["start"];
@@ -100,9 +105,6 @@ fn read(it: &mut RustAnalyzer, files: &[File]) -> Result<HashMap<String, Links>,
         }
         if targets.is_empty() { continue }
         if let Some(links) = found.get_mut(&path) { links.list.push(Link { line, from, to, targets, call }); }
-    }
-    for (file, times) in unknown {
-        if let Some(links) = found.get_mut(file) { links.off = times > known.get(file).copied().unwrap_or(0); }
     }
     Ok(found)
 }

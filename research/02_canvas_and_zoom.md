@@ -516,7 +516,7 @@ Roughly in order of use for Strata. "Strata now" is from reading its own source 
 **Members**
 
 10. **A limit with "+N more"** (CodeScape), or groups of under 10 (Relo), for closed types with many members.
-11. **Tell your own types from standard ones** (blockviz). A `Camera` field matters more on a map than a `bool`. Looking through `Arc`, `Mutex` and `Option` helps here.
+11. **Tell your own types from standard ones** (blockviz). An `Order` field matters more on a map than a `bool`. Looking through `Arc`, `Mutex` and `Option` helps here.
 
 **Change**
 

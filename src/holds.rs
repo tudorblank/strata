@@ -3,7 +3,7 @@ use syn::{GenericArgument, PathArguments, ReturnType, Type, TypeParamBound};
 
 use crate::outline::{at, At};
 
-// how a member has something: `tiles: HashMap<Key, Arc<Tile>>` shares many tiles
+// how a member has something: `books: HashMap<Id, Arc<Book>>` shares many books
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hold {
     Own = 0,
@@ -19,7 +19,7 @@ pub struct Held {
     pub hold: Hold,
     pub many: bool,
     pub maybe: bool, // Option
-    pub any: bool, // Box<dyn Panel>: any type with this trait
+    pub any: bool, // Box<dyn Animal>: any type with this trait
 }
 
 // every name in the type of a member. Library names are in here too: nobody will find those

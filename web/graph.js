@@ -24,7 +24,7 @@ export class Graph {
     const inner = (tile, member) => tile.members[member]?.kind === 'field' && /\b(RefCell|Cell|Mutex|RwLock|Atomic[A-Z]\w*|OnceCell|OnceLock|LazyCell|LazyLock)\b/.test(tile.members[member].ty ?? '');
     const looks = map.tiles.map((t, id) => [t, id]).filter(([t]) => t.kind === 'fn' && t.takes === '&self');
     for (const [tile, id] of looks) {
-      const link = tile.links.find(l => l[6] != null && map.tiles[l[3]].name === tile.owner && inner(map.tiles[l[3]], l[6]));
+      const link = tile.links.find(l => l[6] != null && l[3] === tile.of && inner(map.tiles[l[3]], l[6]));
       if (link) this.sneaky.set(id, `${tile.owner}.${map.tiles[link[3]].members[link[6]].name}`);
     }
     // and whoever calls such a function on the same type
@@ -32,7 +32,7 @@ export class Graph {
       more = false;
       for (const [tile, id] of looks) {
         if (this.sneaky.has(id)) continue;
-        const link = tile.links.find(l => l[5] && this.sneaky.has(l[3]) && map.tiles[l[3]].owner === tile.owner);
+        const link = tile.links.find(l => l[5] && this.sneaky.has(l[3]) && map.tiles[l[3]].of === tile.of && tile.of != null);
         if (link) { this.sneaky.set(id, this.sneaky.get(link[3])); more = true; }
       }
     }
@@ -117,7 +117,7 @@ export class Graph {
       const isType = ['struct', 'enum', 'union', 'trait'].includes(tile.kind);
       if (!start && !fromTrait && !['impl', 'macro'].includes(tile.kind)) {
         // its own functions don't count: they'd go with it
-        judge({ tile: id, member: null }, this.users[id].map(u => u[0]).filter(u => u !== id && !(isType && tiles[u].owner === tile.name)));
+        judge({ tile: id, member: null }, this.users[id].map(u => u[0]).filter(u => u !== id && !(isType && tiles[u].of === id)));
       }
       tile.members.forEach((member, number) => {
         if (!member.at || member.name.startsWith('_') || !['field', 'variant'].includes(member.kind)) return;

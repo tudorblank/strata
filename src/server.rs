@@ -16,6 +16,7 @@ use crate::notes::Notes;
 
 const PORT: u16 = 7171;
 const LOOK: Duration = Duration::from_millis(200); // how often we look for saved files
+const MANY: usize = 1000; // files
 const WAIT: Duration = Duration::from_secs(20);
 
 // what can open a file at a line, first one found
@@ -32,6 +33,7 @@ struct Now {
     files: HashSet<String>, // the ones on the map: nothing else can be asked for
     problem: String, // empty: the map is up to date
     reading: bool,
+    size: usize, // how many files, more or less
 }
 
 #[derive(Default)]
@@ -53,7 +55,7 @@ impl Shared {
     }
 }
 
-pub fn run(root: PathBuf, open: bool, editor: Option<String>) -> Result<(), String> {
+pub fn run(root: PathBuf, open: bool, editor: Option<String>, mut reader: Reader) -> Result<(), String> {
     // only this computer can reach it
     let listener = (PORT..PORT + 20).find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
         .ok_or("no free port")?;
@@ -63,7 +65,7 @@ pub fn run(root: PathBuf, open: bool, editor: Option<String>) -> Result<(), Stri
     let editor = editor.or_else(|| EDITORS.iter().find(|(name, _)| installed(name)).map(|(_, command)| command.to_string()));
     let shared = Arc::new(Shared { root, editor, ..Default::default() });
     let watcher = shared.clone();
-    thread::spawn(move || watch(&watcher.root, &watcher));
+    thread::spawn(move || watch(&watcher.root, &watcher, &mut reader));
 
     if open {
         // no browser to open? The address is printed
@@ -77,15 +79,15 @@ pub fn run(root: PathBuf, open: bool, editor: Option<String>) -> Result<(), Stri
 }
 
 // reads the project again after every save
-fn watch(root: &Path, shared: &Shared) {
+fn watch(root: &Path, shared: &Shared, reader: &mut Reader) {
     let mut last = None;
-    let mut reader = Reader::default();
     loop {
-        let seen = fingerprint(root);
+        let (seen, files) = fingerprint(root);
         if last != Some(seen) {
-            shared.set(|now| now.reading = true);
+            shared.set(|now| { now.reading = true; now.size = files; });
+            if last.is_none() && files > MANY { println!("{files} files: this can take minutes, and a lot of memory. One part of it is faster"); }
             let start = Instant::now();
-            let built = map::build(root, &mut reader).and_then(|map| Ok((map.json()?, map.paths())));
+            let built = map::build(root, reader).and_then(|map| Ok((map.json()?, map.paths())));
             shared.set(|now| {
                 now.reading = false;
                 match built {
@@ -109,8 +111,9 @@ fn watch(root: &Path, shared: &Shared) {
 }
 
 // different when a file was saved, added or removed, or something was committed
-fn fingerprint(root: &Path) -> u64 {
+fn fingerprint(root: &Path) -> (u64, usize) {
     let mut hash = DefaultHasher::new();
+    let mut files = 0;
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else { continue };
@@ -122,12 +125,13 @@ fn fingerprint(root: &Path) -> u64 {
                 if name != "target" && !name.starts_with('.') && !path.is_symlink() { folders.push(path); }
             } else if name.ends_with(".rs") || name == "Cargo.toml" {
                 stamp(&path, &mut hash);
+                files += 1;
             }
         }
     }
     stamp(&root.join(".git/logs/HEAD"), &mut hash);
     stamp(&Notes::file(root), &mut hash);
-    hash.finish()
+    (hash.finish(), files)
 }
 
 fn stamp(path: &Path, hash: &mut DefaultHasher) {
@@ -191,7 +195,7 @@ fn answer(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
             let (now, _) = shared.changed.wait_timeout_while(now, WAIT, |now| now.version == have)
                 .unwrap_or_else(|broken| broken.into_inner());
             let news = serde_json::json!({
-                "version": now.version, "ready": !now.map.is_empty(), "problem": now.problem, "reading": now.reading,
+                "run": std::process::id(), "version": now.version, "ready": !now.map.is_empty(), "problem": now.problem, "reading": now.reading, "size": now.size, "many": now.size > MANY,
             }).to_string();
             drop(now);
             return send(&mut stream, "200 OK", "application/json", news.as_bytes());

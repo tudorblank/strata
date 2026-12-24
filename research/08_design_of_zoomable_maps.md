@@ -107,7 +107,7 @@ The authors think people lost time working out which line goes where. The first 
 | Bring & Go 2009 [15]: pulls all neighbours next to you | abstract | clearly faster than panning and zooming |
 | Small windows at the edge that show the far end [16] | 12 | 44 to 89% faster than Bring & Go when you must see what's **around** the far end. 15% slower for just counting neighbours |
 
-- Rings and triangles say *where*. In code you want to know *who*. (Our reading.) So put the **name** at the edge, on the line the arrow takes: `Pyramid::update →`. Click it to fly. Point at it to see the code in a small window.
+- Rings and triangles say *where*. In code you want to know *who*. (Our reading.) So put the **name** at the edge, on the line the arrow takes: `Cart::update →`. Click it to fly. Point at it to see the code in a small window.
 - At most about 6 per side, then "+N". (Opinion.)
 
 ## 3. Where boxes go

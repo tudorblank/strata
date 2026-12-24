@@ -77,18 +77,45 @@ export class View {
 
   zoomAt(x, y, factor) {
     const [mx, my] = this.toMap(x, y), c = this.camera;
-    c.zoom = Math.min(4, Math.max(this.fit * 0.6, c.zoom * factor));
+    // code never gets bigger than four times its size
+    const over = this.plan.folders.find(f => mx >= f.x && mx < f.x + f.w && my >= f.y && my < f.y + f.h), most = Math.max(4 / (over?.k ?? 1), this.fit * 2);
+    c.zoom = Math.max(this.fit * 0.6, factor > 1 ? Math.max(c.zoom, Math.min(most, c.zoom * factor)) : c.zoom * factor);
     c.x = mx - (x - this.w / 2) / c.zoom;
     c.y = my - (y - this.h / 2) / c.zoom;
+    this.keep(factor > 1);
     this.draw();
   }
+
+  // never lost: the middle of the screen stays on the map, and zooming in never ends between two boxes
+  keep(zoomed) {
+    const c = this.camera, { w, h, folders } = this.plan;
+    c.x = Math.min(w, Math.max(0, c.x)); c.y = Math.min(h, Math.max(0, c.y));
+    if (!zoomed) return;
+    // the closest folder, in there the closest file... down to the code
+    for (let list = folders; list?.length;) {
+      let best = null;
+      for (const box of list) {
+        // how far it has to come to be a fifth of the way in, or whole
+        const wide = Math.min(this.w * 0.2 / c.zoom, box.w), high = Math.min(this.h * 0.2 / c.zoom, box.h);
+        const left = c.x - this.w / 2 / c.zoom, right = c.x + this.w / 2 / c.zoom, top = c.y - this.h / 2 / c.zoom, bottom = c.y + this.h / 2 / c.zoom;
+        const x = Math.max(0, box.x + wide - right) + Math.min(0, box.x + box.w - wide - left), y = Math.max(0, box.y + high - bottom) + Math.min(0, box.y + box.h - high - top);
+        const far = Math.hypot(x, y), middle = Math.hypot(Math.max(box.x - c.x, 0, c.x - box.x - box.w), Math.max(box.y - c.y, 0, c.y - box.y - box.h));
+        if (!best || far < best.far || (far === best.far && middle < best.middle)) best = { far, middle, x, y, box };
+      }
+      c.x += best.x; c.y += best.y;
+      list = best.box.children;
+    }
+  }
+
+  // how big the code in it is on screen: 1 is 100%
+  scale(box) { return this.camera.zoom * box.k; }
 
   // is it big enough on screen to show what's inside?
   roomy(box) {
     // open already? Then it closes a bit later than it opened, so it never flickers
     const zoom = this.camera.zoom * (box.open > 0.5 ? 1.18 : 1);
     if (box.kind === 'folder') return zoom / this.fit > 1.5;
-    if (box.kind === 'tile') return FONT * zoom > READABLE;
+    if (box.kind === 'tile') return FONT * zoom * box.k > READABLE;
     return box.opens ? zoom > box.opens : true;
   }
 
@@ -125,7 +152,7 @@ export class View {
     const covered = box && (box.tile || this.openness(box) <= 0.5);
     const arrow = covered ? null : this.arrowAt(x, y);
     if (box?.tile && this.openness(box) > 0.5) {
-      const line = Math.floor((my - box.y - PAD * 0.7) / LINE), column = (mx - box.x - PAD) / this.charWidth;
+      const line = Math.floor(((my - box.y) / box.k - PAD * 0.7) / LINE), column = ((mx - box.x) / box.k - PAD) / this.charWidth;
       if (column < 0) removed = box.tile.removed.find(r => Math.min(r[0], box.tile.code.length - 1) === line) ?? null;
       link = box.tile.links.find(l => l[0] === line && column >= l[1] && column < l[2]) ?? null;
       if (link && !this.map.tiles[link[3]].box) link = null;
@@ -170,16 +197,16 @@ export class View {
     if (box.tile) return this.readable(box, 0.8, 1.25, w, h);
     // a small folder has empty space around its files: look at the files
     const left = Math.min(...box.children.map(c => c.x)), right = Math.max(...box.children.map(c => c.x + c.w));
-    const bottom = Math.max(...box.children.map(c => c.y + c.h)), edge = (box.kind === 'folder' ? 60 : 20);
+    const bottom = Math.max(...box.children.map(c => c.y + c.h)), edge = (box.kind === 'folder' ? 60 : 20) * box.k;
     const wide = right - left + edge * 2, high = bottom - box.y + edge;
-    let zoom = Math.min((w - 60) / wide, (h - 60) / high, 1.25);
+    let zoom = Math.min((w - 60) / wide, (h - 60) / high, 1.25 / box.k);
     if (box.kind === 'folder') zoom = Math.max(zoom, this.fit * 1.7);
     return { x: (left + right) / 2, y: box.y + high / 2, zoom };
   }
 
   // big enough to read. Doesn't fit? Then its top left corner
   readable(box, least, most, w, h) {
-    const zoom = Math.min(most, Math.max(least, Math.min((w - 80) / box.w, (h - 80) / box.h)));
+    const zoom = Math.min(most / box.k, Math.max(least / box.k, Math.min((w - 80) / box.w, (h - 80) / box.h)));
     const wide = box.w * zoom > w - 80, high = box.h * zoom > h - 80;
     return { zoom, x: wide ? box.x + (w / 2 - 40) / zoom : box.x + box.w / 2, y: high ? box.y + (h / 2 - 40) / zoom : box.y + box.h / 2 };
   }
@@ -189,13 +216,13 @@ export class View {
     const aim = this.around(boxes);
     // that far out you only see files, so then those have to fit
     const files = boxes.map(box => { while (box.parent && box.kind !== 'file') box = box.parent; return box; });
-    return aim.zoom < 0.4 ? this.around(files) : aim;
+    return aim.zoom * Math.min(...boxes.map(b => b.k)) < 0.4 ? this.around(files) : aim;
   }
 
   around(boxes) {
     const left = Math.min(...boxes.map(b => b.x)), right = Math.max(...boxes.map(b => b.x + b.w));
     const top = Math.min(...boxes.map(b => b.y)), bottom = Math.max(...boxes.map(b => b.y + b.h));
-    const zoom = Math.min((this.w - 80) / (right - left), (this.h - 80) / (bottom - top), 1.25);
+    const zoom = Math.min((this.w - 80) / (right - left), (this.h - 80) / (bottom - top), 1.25 / Math.max(...boxes.map(b => b.k)));
     return { x: (left + right) / 2, y: (top + bottom) / 2, zoom };
   }
 
@@ -286,15 +313,15 @@ export class View {
     if (open <= 0) return;
 
     // its name on top
-    const { g } = this, strip = box.header * this.camera.zoom;
-    const size = box.kind === 'block' ? 12 * this.camera.zoom : Math.max(Math.min(22, strip * 0.5), strip >= 8.5 ? 8 : 0);
+    const { g } = this, strip = box.header * this.camera.zoom, scale = this.scale(box);
+    const size = box.kind === 'block' ? 12 * scale : Math.max(Math.min(22, strip * 0.5), strip >= 8.5 ? 8 : 0);
     if (size >= (box.kind === 'folder' ? 11 : 6)) {
       g.globalAlpha = alpha * open;
       g.fillStyle = SECTION[box.section] ?? '#E7E7E7';
       g.font = `600 ${size}px ${box.kind === 'folder' || box.kind === 'file' ? UI : CODE}`;
       g.textBaseline = 'middle'; g.textAlign = 'left';
       // a small folder has empty space around its files: the name goes right above them
-      const left = box.kind === 'folder' ? this.toScreen(Math.min(...box.children.map(c => c.x)), 0)[0] : x + (box.kind === 'file' ? 26 : 16) * this.camera.zoom;
+      const left = box.kind === 'folder' ? this.toScreen(Math.min(...box.children.map(c => c.x)), 0)[0] : x + (box.kind === 'file' ? 26 : 16) * scale;
       g.fillText(box.section ?? box.name, left, y + strip / 2, w);
       if (box.section) {
         const after = left + g.measureText(box.section + ' ').width;
@@ -319,7 +346,7 @@ export class View {
 
   shape(box, x, y, w, h, alpha) {
     const { g } = this, chosen = box === this.selected, over = box === this.hover?.box;
-    const round = Math.min(8, 10 * Math.max(this.camera.zoom, 0.25), h / 3);
+    const round = Math.min(8, 10 * Math.max(this.scale(box), 0.25), h / 3);
     g.globalAlpha = alpha;
     g.beginPath();
     g.roundRect(x, y, w, h, round);
@@ -342,7 +369,11 @@ export class View {
     let size = { folder: 21, file: 15, type: 13, block: 12 }[box.kind];
     const font = s => `600 ${s}px ${code ? CODE : UI}`;
     g.font = font(size);
-    let { name } = box, wide = g.measureText(name).width;
+    let { name } = box;
+    // tokio/runtime: the package small, on top
+    const lead = box.kind === 'folder' && name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : '';
+    if (lead) name = name.slice(lead.length + 1);
+    let wide = g.measureText(name).width;
     // no room for its folder
     if (size * room / wide < 9 && name.includes('/')) { name = name.split('/').pop(); wide = g.measureText(name).width; }
     if (wide > room) size *= room / wide;
@@ -363,8 +394,10 @@ export class View {
         else line = line ? line + ' ' + word : word;
       }
       lines.push(line);
-      if (size * 1.4 + lines.length * 17 > h - 8 || lines.some(l => g.measureText(l).width > room)) lines.length = 0;
+      if (size * 1.4 + lines.length * 17 + (lead ? 14 : 0) > h - 12) lines.length = 0;
+      lines.forEach((l, i) => { if (g.measureText(l).width > room) { while (l && g.measureText(l + '…').width > room) l = l.slice(0, -1); lines[i] = l + '…'; } });
     }
+    box.told = lines.length > 0 && !lines.some(l => l.endsWith('…'));
     // and what's in it: its types, then its functions
     const names = [];
     if (box.kind === 'file' && w > 130 && h > 96) {
@@ -386,6 +419,11 @@ export class View {
       });
     }
     let top = y + h / 2 - high / 2;
+    if (lead && h > 34) {
+      top += 6;
+      g.font = `500 11px ${UI}`; g.fillStyle = '#9B9B9B'; g.globalAlpha = alpha * (1 - open);
+      g.fillText(lead, x + w / 2, top - size / 2 - 9, room); g.globalAlpha = alpha;
+    }
     g.font = font(size); g.fillStyle = SECTION[box.section] ?? (code ? COLORS[5] : '#F0F0F0');
     // while it opens, the name slides to where it will be
     const goal = box.kind === 'folder' ? y - 10 : y + box.header * this.camera.zoom / 2, half = Math.min(wide, room) / 2;
@@ -404,7 +442,7 @@ export class View {
   }
 
   drawTile(box, x, y, w, h, alpha) {
-    const { g } = this, zoom = this.camera.zoom, tile = box.tile, open = this.openness(box);
+    const { g } = this, zoom = this.scale(box), tile = box.tile, open = this.openness(box);
     const step = this.lit.get(tile.id), chosen = box === this.selected, over = box === this.hover?.box;
     // looking at one thing from far away: the rest steps back
     if (this.lit.size > 1 && step === undefined) alpha *= this.quiet ? ASIDE : ASIDE + (1 - ASIDE) * open;
@@ -479,7 +517,7 @@ export class View {
 
   // a member in the code: a row with how often it's used and a dot, where its arrows end
   drawMember(box, alpha) {
-    const { g } = this, zoom = this.camera.zoom, [x, y, w, h] = this.rect(box), { member } = box;
+    const { g } = this, zoom = this.scale(box), [x, y, w, h] = this.rect(box), { member } = box;
     const chosen = box === this.selected, over = this.marked(box.parent.tile.id, box.number), color = COLORS[memberColor(member)];
     if (y > this.h || y + h < 0) return;
     g.fillStyle = color;
@@ -535,7 +573,7 @@ export class View {
   // Under that the shape of the code, so you recognize it when you come closer
   summary(box, x, y, w, h, alpha, color) {
     if (w < 84 || h < 34) return false;
-    const { g } = this, { tile } = box, zoom = this.camera.zoom, left = x + 8, room = w - 16;
+    const { g } = this, { tile } = box, zoom = this.scale(box), left = x + 8, room = w - 16;
     const about = this.about(tile), size = 11.5, high = 16;
     g.textAlign = 'left'; g.textBaseline = 'middle';
     const name = Math.min(13, room / (tile.name.length * 0.61));
@@ -663,10 +701,25 @@ export class View {
     }
   }
 
+  // a folder with no room for what it's for
+  tell(box) {
+    const { g } = this, [x, y, w, h] = this.rect(box), lines = [''];
+    g.globalAlpha = 1; g.font = `12.5px ${UI}`; g.textAlign = 'left'; g.textBaseline = 'middle';
+    for (const word of box.note.split(' ')) {
+      const next = lines.at(-1) ? lines.at(-1) + ' ' + word : word;
+      if (g.measureText(next).width > 300) lines.push(word); else lines[lines.length - 1] = next;
+    }
+    const wide = Math.max(...lines.map(l => g.measureText(l).width)) + 20, high = lines.length * 17 + 12;
+    const left = Math.max(4, Math.min(this.w - wide - 4, x + w / 2 - wide / 2)), top = y + h + high + 10 < this.h ? y + h + 6 : y - high - 6;
+    g.fillStyle = '#2B2B2B'; g.beginPath(); g.roundRect(left, top, wide, high, 7); g.fill();
+    g.fillStyle = '#DBDBDB'; lines.forEach((l, i) => g.fillText(l, left + 10, top + 15 + i * 17));
+  }
+
   // a box too small for its name: you see it when you point at it
   nameHovered() {
     const { box } = this.hover ?? {}, { g } = this;
-    if (!box || box.kind === 'folder' || box.member || this.openness(box) > 0.5) return;
+    if (!box || box.member || this.openness(box) > 0.5) return;
+    if (box.kind === 'folder') { if (box.note && !box.told) this.tell(box); return; }
     const [x, y, w, h] = this.rect(box), name = box.tile?.owner && box.tile.owner !== box.name ? `${box.tile.owner}::${box.name}` : box.name;
     if (w > name.length * 8.5 + 20 && h > 22) return;
     g.globalAlpha = 1; g.font = `600 12.5px ${box.kind === 'file' ? UI : CODE}`; g.textAlign = 'left'; g.textBaseline = 'middle';
@@ -713,6 +766,8 @@ export class View {
     this.fileArrows();
     const alpha = 1 - this.openness(this.plan.folders[0] ?? { kind: 'folder' });
     if (alpha <= 0) return;
+    // too many to follow: point at a folder and only its own stand out
+    const crowd = this.plan.arrows.length > 40 && !this.pairs, strong = crowd ? [...this.plan.arrows].sort((a, b) => b.times - a.times)[24].times : 0;
     const about = this.quiet ? null : this.selected?.kind === 'folder' ? this.selected : this.hover?.box?.kind === 'folder' && !this.hover.arrow ? this.hover.box : null;
     for (const { from, to, times } of this.plan.arrows) {
       const a = folders.get(from), b = folders.get(to);
@@ -720,7 +775,7 @@ export class View {
       if (this.pairs && !this.pairs.some(p => p.from === from && p.to === to)) continue;
       const mine = about && (a === about || b === about), wrong = this.broken.some(r => r.from === from && r.to === to);
       const color = wrong ? GONE : !mine ? '#8C8C8C' : a === about ? OUT : IN;
-      this.arrow(a, b, this.rect(a), this.rect(b), color, alpha * (mine || wrong ? 1 : about ? 0.2 : 0.62), Math.min(4, 0.8 + Math.log2(times) * 0.35));
+      this.arrow(a, b, this.rect(a), this.rect(b), color, alpha * (mine || wrong ? 1 : about ? crowd ? 0.06 : 0.2 : !crowd ? 0.62 : times >= strong ? 0.45 : 0.1), Math.min(4, 0.8 + Math.log2(times) * 0.35));
     }
   }
 
@@ -742,7 +797,7 @@ export class View {
     const [x, y, w, h] = this.rect(box);
     if (box.kind !== 'member' && box.kind !== 'spot') return [x, y, w, h];
     const [left, , wide] = this.rect(box.parent);
-    return [left, y, wide, Math.min(h, LINE * this.camera.zoom)];
+    return [left, y, wide, Math.min(h, LINE * this.scale(box))];
   }
 
   // leaves and arrives at the sides that face each other. `level`: only left or right, at half height

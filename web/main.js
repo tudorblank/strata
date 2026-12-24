@@ -472,7 +472,7 @@ function goBox(box) {
 function aimLine(tile, line) {
   const to = view.aim(view.selected?.member ? view.selected : tile.box);
   if (line == null) return to;
-  const y = tile.box.y + line * 18, half = view.h / 2 / to.zoom;
+  const y = tile.box.y + line * 18 * tile.box.k, half = view.h / 2 / to.zoom;
   if (Math.abs(y - to.y) > half - 60) to.y = y;
   return to;
 }
@@ -550,6 +550,7 @@ canvas.addEventListener('pointermove', e => {
     canvas.style.cursor = 'grabbing';
     view.camera.x = press.camera.x - dx / view.camera.zoom;
     view.camera.y = press.camera.y - dy / view.camera.zoom;
+    view.keep(false);
     view.draw(); crumbs();
     return;
   }
@@ -767,13 +768,16 @@ function arrange(fresh = map) {
 
 // waits for news, forever
 async function listen() {
-  let have = 0, shown = false;
+  let have = 0, shown = false, run = null;
   for (;;) {
     try {
       const news = await (await fetch('/news?have=' + have)).json();
+      // started again, maybe a newer one: this page is from the old one
+      if (run != null && news.run !== run) { location.reload(); return; }
+      run = news.run;
       const state = $('state');
       state.className = news.problem ? 'bad' : '';
-      state.textContent = news.reading ? 'Reading the code…' : news.problem ? `Can't read it yet: ${news.problem}` : '';
+      state.textContent = news.reading ? news.many && !have ? `Reading ${news.size} files. This can take minutes. One part of the project is faster` : 'Reading the code…' : news.problem ? `Can't read it yet: ${news.problem}` : '';
       state.title = news.problem;
       if (news.ready && !news.reading && !news.problem && (news.version !== have || !shown)) { arrange(await (await fetch('/map.json')).json()); shown = true; }
       have = news.version;

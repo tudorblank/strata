@@ -19,7 +19,7 @@ About 80 tools, looked up on 24 December 2026. This page is the summary. The pro
 
 ## The short version
 
-1. **Strata isn't alone.** CodeScape and blockviz are very close: open source, they read Rust, and they zoom from the whole project down to code. CodeScape is even built with egui and wgpu, like Komal, and it does more than Strata in reviewing changes.
+1. **Strata isn't alone.** CodeScape and blockviz are very close: open source, they read Rust, and they zoom from the whole project down to code. CodeScape does more than Strata in reviewing changes.
 2. **What Strata has that no other map we checked has, all together:** real code inside the map, members apart from functions, every use of a member line by line, and links that come from rust-analyzer instead of guesses.
 3. **What Strata missed most:** "how do we get here?" (going up), "how does A lead to B?", and "who *changes* this member?". Studies say people ask these all day. It has all three now.
 4. **One weak spot of ours was real:** boxes could jump to another column when code grows. **Measured** below. They stay where they are now.
@@ -71,7 +71,7 @@ RustRover and the other JetBrains editors can do much of this too, as lists insi
 
 ## What we measured ourselves
 
-All on Komal, 24 December 2026.
+All on one Rust project, 38 files and about 430 pieces of code, 24 December 2026.
 
 **1. Are the uses of a member complete?** We asked rust-analyzer for every use of every member that has a name, and compared. 1,082 uses. For fields and variants: none missing, none extra.
 
@@ -80,9 +80,9 @@ All on Komal, 24 December 2026.
 | How the field is used | Times |
 |---|---|
 | only read | 741 |
-| assigned: `self.zoom = 2.0` | 56 |
-| a method that changes it: `self.steps.push(step)` | 62 |
-| lent out to be changed: `&mut self.frame` | 22 |
+| assigned: `self.total = 2` | 56 |
+| a method that changes it: `self.items.push(item)` | 62 |
+| lent out to be changed: `&mut self.buffer` | 22 |
 
 rust-analyzer's own answer finds only the 56. The other 84 come from two more signals: it marks methods that take `&mut self`, and `&mut` is written in the code. We then searched the 741 reads for calls like `push`, `clear` and `insert`, and found none that were missed.
 Not covered: a `Mutex` or `RefCell` changes without `&mut`. For those the honest word is "may change".
@@ -108,7 +108,7 @@ So small edits are fine and bigger ones are not. In one study, looking for a fil
 | 10 lines added: a file jumped to another column | 23 of 71 | 7 of 71 |
 | Uses of fields and variants missing | 0 | 0 |
 
-The paths were checked against a second, simple program: every one of Komal's 428 steps up and down, and 856 ways from A to B. None wrong.
+The paths were checked against a second, simple program: every one of the project's 428 steps up and down, and 856 ways from A to B. None wrong.
 
 ---
 
@@ -137,7 +137,7 @@ The paths were checked against a second, simple program: every one of Komal's 42
 
 ## The second round: how it feels to read
 
-Someone who had never seen Komal answered ten questions with Strata, and someone else looked only at the design. Files
+Someone who had never seen that project answered ten questions with Strata, and someone else looked only at the design. Files
 06, 07 and 08 gave the studies. What changed because of that:
 
 | What was wrong | What it is now | Why, and how sure |
@@ -156,7 +156,7 @@ Someone who had never seen Komal answered ten questions with Strata, and someone
 | Nothing said where it can crash | "Where it can crash", and on each function | the newcomer's question. No study |
 
 Not built: drawing lifetimes, a minimap, bundled arrows, moving dashes, layers for the whole map, when a Mutex lets go,
-marks for async and macros (Komal has no async).
+marks for async and macros (the project we tried it on has none).
 
 ---
 
@@ -178,7 +178,7 @@ marks for async and macros (Komal has no async).
 ## Still open
 
 - How the other tools feel. Nobody ran them. CodeScape and blockviz are worth ten minutes with your own hands.
-- How many of CodeScape's and blockviz's links are right on Komal.
+- How many of CodeScape's and blockviz's links are right.
 - If the strip is really faster than the map alone. Nobody tested that anywhere.
 - What to do with `pub` that nobody outside uses.
 - If the paths help. The proof for them comes from the makers of another tool.

@@ -1,6 +1,6 @@
 use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
-use syn::{Attribute, Fields, ImplItem, Item, TraitItem, Type, Visibility};
+use syn::{Attribute, Fields, Ident, ImplItem, Item, TraitItem, Type, Visibility};
 
 use crate::fails::{Fails, Place};
 use crate::holds::{held, signature, Held, Signature};
@@ -14,8 +14,9 @@ pub struct Piece {
     pub kind: &'static str,
     pub name: String,
     pub owner: Option<String>, // the type it belongs to
-    pub block: Option<String>, // "impl Panel for CanvasPanel"
+    pub block: Option<String>, // "impl Animal for Dog"
     pub of_trait: Option<At>, // where that trait's name is written
+    pub of_type: Option<At>, // where the type's name is written, in `impl App`
     pub first: usize,
     pub last: usize,
     pub test: bool,
@@ -109,11 +110,12 @@ fn items(list: &[Item], test: bool, lines: &[&str], out: &mut Vec<Piece>) {
 }
 
 fn implementation(i: &syn::ItemImpl, test: bool, lines: &[&str], out: &mut Vec<Piece>) {
-    let owner = type_name(&i.self_ty);
+    let name = type_name(&i.self_ty);
+    let (owner, of_type) = (name.map(|n| n.to_string()), name.map(|n| at(n.span().start(), lines)));
     let of_trait = i.trait_.as_ref().and_then(|(_, path, _)| path.segments.last()).map(|s| at(s.ident.span().start(), lines));
     let (first, last) = range(i);
 
-    // a tiny one stays whole: impl Space for Tiles { type Number = i32; }
+    // a tiny one stays whole: impl Unit for Meter { type Number = i32; }
     if last - first < 3 {
         let name = match &i.trait_ {
             Some((_, path, _)) => path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default(),
@@ -125,7 +127,7 @@ fn implementation(i: &syn::ItemImpl, test: bool, lines: &[&str], out: &mut Vec<P
             _ => ("impl", name),
         };
         let mut whole = piece(kind, name, owner, i, test, lines);
-        whole.of_trait = of_trait;
+        (whole.of_trait, whole.of_type) = (of_trait, of_type);
         if let [only @ ImplItem::Fn(_)] = &i.items[..] { about(&mut whole, only, lines); }
         out.push(whole);
         return;
@@ -141,7 +143,7 @@ fn implementation(i: &syn::ItemImpl, test: bool, lines: &[&str], out: &mut Vec<P
         };
         let mut one = piece(kind, name, owner.clone(), inner, test, lines);
         one.block = Some(header.clone());
-        one.of_trait = of_trait;
+        (one.of_trait, one.of_type) = (of_trait, of_type);
         about(&mut one, inner, lines);
         out.push(one);
     }
@@ -163,7 +165,7 @@ fn piece(kind: &'static str, name: String, owner: Option<String>, item: &impl Sp
     let (mut first, last) = range(item);
     // the comment right above belongs to it
     while first > 0 && lines.get(first - 1).is_some_and(|l| l.trim_start().starts_with("//")) { first -= 1; }
-    Piece { kind, name, owner, block: None, of_trait: None, first, last, test, open: Open::No, signature: Signature::default(), fails: Vec::new(), derives: Vec::new(), members: Vec::new() }
+    Piece { kind, name, owner, block: None, of_trait: None, of_type: None, first, last, test, open: Open::No, signature: Signature::default(), fails: Vec::new(), derives: Vec::new(), members: Vec::new() }
 }
 
 fn members(item: &Item, lines: &[&str]) -> Vec<Member> {
@@ -235,12 +237,12 @@ fn header(i: &syn::ItemImpl, lines: &[&str]) -> String {
     text.split('{').next().unwrap_or_default().trim().to_string()
 }
 
-fn type_name(ty: &Type) -> Option<String> {
+fn type_name(ty: &Type) -> Option<&Ident> {
     match ty {
-        Type::Path(path) => path.path.segments.last().map(|s| s.ident.to_string()),
+        Type::Path(path) => path.path.segments.last().map(|s| &s.ident),
         Type::Reference(to) => type_name(&to.elem),
         Type::TraitObject(object) => object.bounds.iter().find_map(|bound| match bound {
-            syn::TypeParamBound::Trait(t) => t.path.segments.last().map(|s| s.ident.to_string()),
+            syn::TypeParamBound::Trait(t) => t.path.segments.last().map(|s| &s.ident),
             _ => None,
         }),
         _ => None,
@@ -340,16 +342,16 @@ mod tests {
 
     #[test]
     fn finds_every_member() {
-        let code = "struct Id(pub u32, /* é */ Vec<u8>);\nenum Do {\n    Pan { by: f32 },\n    Undo,\n}\ntrait Panel {\n    fn draw(&self);\n}\n";
+        let code = "struct Id(pub u32, /* é */ Vec<u8>);\nenum Do {\n    Pay { by: f32 },\n    Wait,\n}\ntrait Animal {\n    fn talk(&self);\n}\n";
         let found: Vec<_> = read(code).into_iter().flat_map(|p| p.members).collect();
         let short: Vec<_> = found.iter().map(|m| (m.kind, m.name.as_str(), m.ty.as_str(), m.inside, m.at)).collect();
         assert_eq!(short, [
             ("field", "0", "u32", None, None),
             ("field", "1", "Vec<u8>", None, None),
-            ("variant", "Pan", "", None, Some((2, 4))),
-            ("field", "by", "f32", Some(0), Some((2, 10))), // inside Pan
-            ("variant", "Undo", "", None, Some((3, 4))),
-            ("fn", "draw", "", None, Some((6, 7))),
+            ("variant", "Pay", "", None, Some((2, 4))),
+            ("field", "by", "f32", Some(0), Some((2, 10))), // inside Pay
+            ("variant", "Wait", "", None, Some((3, 4))),
+            ("fn", "talk", "", None, Some((6, 7))),
         ]);
         assert_eq!(found[1].from, (0, 28)); // é is two bytes
     }

@@ -1,32 +1,73 @@
 # Strata
 
-Turns a Rust codebase into a map you can zoom into, in your browser.
-From far away you see folders and who uses whom. Closer: files, and which of them use each other. Then functions: what
-each one takes, what it's for and what it calls. Closest: the code itself, where every name that belongs to the project
-can be clicked. Code only appears once you can really read it. Before that you see its shape.
+Turns any Rust project into a map you can zoom into, in your browser. For when code grew faster than your understanding
+of it.
 
-Every type has two parts: what it's made of (members, green) and what it can do (functions, blue).
-The number next to a member is how often it's used. A full dot: something changes it. A ring: it stays the way it was
-made. Click it to see who changes it, who makes it and who reads it, line by line.
+- **Far away:** folders, and who uses whom.
+- **Closer:** files, types and functions. What each one takes, what it's for and what it calls.
+- **Closest:** the code itself. Click any colored name to go to it.
 
-An orange dot next to a function: it can change its type (`&mut self`). `&mut` is orange in every signature too.
-A type shows who holds one and who only borrows it, which traits it has, and its functions in groups: makes one, can
-change it, only looks at it. A folder shows what the others can use from it.
+The links come from rust-analyzer, so they're looked up and not guessed. Every save is on the map a moment later.
 
-An arrow that leaves the screen has the name of where it goes. Click the name to go there.
+## Start it
 
     cd strata
-    cargo run -- ../komal_rust
+    cargo run -- /path/to/a/project
 
-It opens http://127.0.0.1:7171 and follows every save. Ctrl+C stops it.
-Only this computer can open the page, and Strata never changes the project it reads.
+It opens http://127.0.0.1:7171. Ctrl+C stops it. Without a path it takes the folder you're in.
 
-    --print    only prints the folders and the arrows between them
+You need `cargo`, and rust-analyzer: either installed, or as `bin/rust-analyzer` in this folder. With git you also see
+what changed.
+
+Any folder with a Cargo.toml works, and any folder inside one. One package of a bigger project works too. If it uses a
+package next door, the front page says which folder to open to see both.
+
     --no-open  doesn't open the browser
+    --print    only prints the folders and the arrows between them
+    --careful  doesn't run the project's build.rs and macros. What they write isn't on the map then
     --editor   what opens a line of code, like "code -g {file}:{line}". Without it, Strata looks for one you have
 
-It needs rust-analyzer: either installed, or as `bin/rust-analyzer`. It stays open, so a save is on the map in about
-half a second. That takes memory, as much as your editor's own: 2.8 GB for Komal.
+Only your computer can open the page. Strata never changes your code.
+
+**Reading a project runs parts of it:** its build.rs and its macros, like `cargo build` or opening it in an editor does.
+`--careful` leaves those out, but it isn't a cage: a project's cargo settings can still start programs. Don't open code
+you really don't trust.
+
+## How long it takes
+
+| Project | Functions, types and so on | Until you see the map |
+|---|---|---|
+| mini-redis, fd, anyhow | under 500 each | 4 to 6 s |
+| ripgrep | 4,300 | 9 s |
+| serde | 2,200 | 10 s |
+| tokio | 9,900 | 24 to 29 s |
+| all of bevy | 40,000 | 6 minutes, and 12 GB of memory |
+
+The first time can take longer, because the project's libraries have to be read too. After that rust-analyzer stays open,
+so a save takes about a second. It needs as much memory as it does in your editor, often 2 to 3 GB. For something as big
+as bevy, open one part: `cargo run -- ../bevy/crates/bevy_ecs`.
+
+## What you see
+
+**Types** have two parts: what they're made of (members, green) and what they can do (functions, blue). A type shows who
+holds one, who only borrows it, which traits it has, and its functions in groups: makes one, can change it, only looks at
+it. Functions it gets in other files, or under another name, are listed too.
+
+**Members** have a number: how often they're used. A full dot means something changes it, a ring means it stays the way it
+was made. Click one to see who changes it, who makes it and who reads it, line by line.
+
+**Functions** have an orange dot if they can change their type (`&mut self`).
+
+**Arrows** go from who uses something to what it uses. Click one to see the lines behind it. One that leaves the screen has
+the name of where it goes, and you can click that. With many folders only the strongest arrows stand out: point at a folder
+to see its own.
+
+**Boxes** fit what's in them. A small folder is drawn bigger so you can read its name, and its code grows along.
+Everything keeps its place when you save, unless you add or remove a folder. "Tidy up the map" on the front page starts over.
+
+**The front page** has where you were last time, what changed since the last commit and what that can affect, what's gone,
+where it can crash, what nothing uses, what only tests use, which folders use each other, your tours and broken rules, and
+what isn't on the map with the reason.
 
 ## What you can ask
 
@@ -37,31 +78,56 @@ half a second. That takes memory, as much as your editor's own: 2.8 GB for Komal
     P  keep it open             next to the map, while you go on
     E  open in your editor
     /  search                   names first, then the code itself
+    F  the whole map
+    T  show the tests too
+    Esc                         let go
     Backspace, Shift Backspace  back and forward
 
 U, D and W open a strip next to the map: one card per step, with the line of code that leads to the next one. What's
 above always calls (or holds) what's below. Rest on a card to see its way on the map, click it to go there. The up and
 down arrow keys go from card to card. Small helpers are only names inside a card.
 
-Click an arrow to see the lines behind it. The front page has where you were last time, where it can crash, the tours, what changed, what's gone, what your change
-can affect, what nothing uses, and which folders use each other.
+## What it can't know
 
-What it can't know: what a library calls back (write that in the notes), and `a[i]` on your own types.
-"Where it can crash" only knows what's written: unwrap, expect, panic!, assert! and `a[i]`. Not what a library does.
-"Held by" is about types, not about one value while it runs.
-"What leads here" is what can happen, not what always does.
+- What a library calls back. Write that in your notes.
+- `a[i]` on your own types.
+- "Where it can crash" only knows what's written: unwrap, expect, panic!, assert! and `a[i]`. Not what a library does.
+- "Held by" is about types, not about one value while it runs.
+- "What leads here" is what can happen, not what always does.
+- Code that's switched off here, for another system or an extra feature. The front page lists those files.
+
+## Your notes
+
+What a folder, a file or a function is for comes from its own comments (`//!` and `///`) and from Cargo.toml. What the
+code can't say goes in `notes/<the project's folder name>.txt`, one line each. Your notes win over the comments.
+
+    shop = Everything about buying
+    shop/cart.rs = What you want, before you pay
+    Cart::add = Two of the same become one line
+    Page::show -> Button::clicked = The library calls it, so the code doesn't show it
+    never utils -> * = Plain values know nothing about the rest
+    tour: From the cart to your door
+    > Cart::pay = What to know when you're here
+    > Order::send = And here
+
+- `->` draws an arrow the code doesn't show.
+- `never` is a rule. A broken one turns red.
+- `tour:` is a walk through the code, one stop per line.
+
+Strata says so when a note is about something that's gone, or when a file has none. Git ignores `notes/`: they're about
+your projects, not about Strata. So keep a copy yourself.
 
 ## What does what
 
-    src/files.rs          finds the project's files
+    src/files.rs          finds the project's packages and files, and what they say about themselves
     src/outline.rs        finds where every function, type and member starts and ends
     src/rust_analyzer.rs  keeps rust-analyzer open and talks to it
-    src/links.rs          asks it what every name points to
+    src/links.rs          asks it what every name points to, and which files are switched off
     src/uses.rs           is a member read, changed or made there?
     src/holds.rs          does a member own what it has, share it or borrow it?
     src/fails.rs          where can a function crash or give up?
     src/changes.rs        asks git what's new, what's gone, and which commits wrote it
-    src/notes.rs          reads what's in notes/, written by hand
+    src/notes.rs          reads your notes
     src/map.rs            puts all of that together
     src/server.rs         shows the page, watches for saves, opens your editor
 
@@ -76,18 +142,3 @@ What it can't know: what a library calls back (write that in the notes), and `a[
     web/main.js     mouse, keys, search, what's lit, and going places
 
     research/       what other tools do, how people read code, and how Strata compares
-
-## Notes
-
-The code can't say what a folder is for. That goes in `notes/<project>.txt`, one line each:
-
-    gpu = Puts the pixels on screen
-    gpu/composer.rs = ...
-    Composer::compose = ...
-    CanvasPanel::draw -> CanvasCallback::paint = egui calls it, so the code doesn't show it
-    never utils -> * = Plain values know nothing about the rest
-    tour: From tiles to your screen
-    > CanvasRenderer::update = what to know when you're here
-    > Pyramid::update = and here
-
-Strata says so when a note is about something that's gone, or when a file has none. A broken rule turns red.

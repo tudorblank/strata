@@ -18,6 +18,7 @@ use crate::uses::{How, Uses};
 #[derive(Serialize)]
 pub struct Map {
     name: String,
+    about: String, // what Cargo.toml says it is
     since: String,
     files: Vec<File>,
     tiles: Vec<Tile>,
@@ -27,6 +28,7 @@ pub struct Map {
     tours: Vec<Tour>,
     broken: Vec<Broken>,
     problems: Vec<String>, // for whoever keeps the notes
+    left: Vec<String>, // what isn't on the map, and why
 }
 
 #[derive(Serialize)]
@@ -44,6 +46,7 @@ struct Tile {
     kind: &'static str,
     name: String,
     owner: Option<String>,
+    of: Option<usize>, // that type's tile, if it's the project's
     block: Option<String>,
     test: bool,
     line: usize, // from 1, like editors
@@ -110,23 +113,36 @@ enum Place { Folder(String), File(usize), Tile(usize), Member(usize, usize) }
 #[derive(Serialize)]
 struct Broken { from: String, to: String, why: String }
 
+impl Tile {
+    // what `type Row = Line<Cell>;` is another name for: Line, not Cell
+    fn other_name(&self) -> Option<usize> {
+        self.links.iter().find(|&&(line, start, ..)| {
+            let before: String = self.code.get(line).map(|l| l.chars().take(start).collect()).unwrap_or_default();
+            before.split_once('=').is_some_and(|(_, after)| !after.contains(['<', '(', '[', '&', '*']))
+        }).map(|link| link.3)
+    }
+}
+
 pub fn build(root: &Path, reader: &mut Reader) -> Result<Map, String> {
-    let read = files::find(root)?;
+    let files::Project { files: read, about, abouts, broken: unread, left, next } = files::find(root)?;
+    // broken since the last map: you're typing. It was never readable? Then the rest still is
+    if let Some((_, why)) = unread.iter().find(|(path, _)| reader.known.as_ref().is_some_and(|known| !known.contains(path))) { return Err(why.clone()) }
+    reader.known = Some(unread.iter().map(|(path, _)| path.clone()).collect());
     let links = reader.read(root, &read)?;
     let changes = Changes::read(root);
     let notes = Notes::read(root);
     let name = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
 
-    let crates = crates(&read);
-
     let mut map = Map {
-        name, since: changes.since.clone(), files: Vec::new(), tiles: Vec::new(),
+        name, about, since: changes.since.clone(), files: Vec::new(), tiles: Vec::new(),
         folders: BTreeMap::new(), arrows: Vec::new(), gone: Vec::new(), tours: Vec::new(), broken: Vec::new(), problems: Vec::new(),
+        left: unread.into_iter().map(|(_, why)| format!("can't read {why}")).collect(),
     };
     let mut place: HashMap<(&str, usize), usize> = HashMap::new(); // file and line -> tile
     let mut named: HashMap<(&str, usize, usize), usize> = HashMap::new(); // file, line and byte -> member of that tile
     let mut cut = Vec::new(); // how many bytes of indentation each tile lost
     let mut traits = Vec::new();
+    let mut types = Vec::new();
     let mut held = Vec::new();
     let shown = Shown::read(&read, &links);
 
@@ -135,10 +151,10 @@ pub fn build(root: &Path, reader: &mut Reader) -> Result<Map, String> {
         let pieces = outline::read(&file.code, &file.text);
         if pieces.is_empty() || links.get(path).is_some_and(|l| l.off) { continue } // a mod.rs
 
-        let (folder, short) = split(path, crates > 1);
+        let (folder, short) = (file.folder.clone(), file.short.clone());
         let test_file = path.starts_with("tests/") || path.contains("/tests/") || path.ends_with("/tests.rs");
-        let note = notes.texts.get(&format!("{folder}/{short}")).cloned().unwrap_or_default();
-        map.folders.entry(folder.clone()).or_insert_with(|| notes.texts.get(&folder).cloned().unwrap_or_default());
+        let note = notes.texts.get(&format!("{folder}/{short}")).cloned().unwrap_or_else(|| file.about.clone());
+        map.folders.entry(folder.clone()).or_insert_with(|| notes.texts.get(&folder).or(abouts.get(&folder)).cloned().unwrap_or_default());
         map.files.push(File { path: path.to_string(), folder, name: short, note });
 
         let lines: Vec<&str> = file.text.lines().collect();
@@ -148,6 +164,7 @@ pub fn build(root: &Path, reader: &mut Reader) -> Result<Map, String> {
             let indent = own.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
             for line in piece.first..=piece.last { place.insert((path, line), id); }
             if let Some((line, byte)) = piece.of_trait { traits.push((id, path, line, byte)); }
+            if let Some((line, byte)) = piece.of_type { types.push((id, path, line, byte)); }
             // the page counts in UTF-16, like every browser
             let on_page = |(line, byte): At| {
                 let text = lines.get(line).copied().unwrap_or_default();
@@ -166,6 +183,7 @@ pub fn build(root: &Path, reader: &mut Reader) -> Result<Map, String> {
                 kind: piece.kind,
                 name: piece.name,
                 owner: piece.owner,
+                of: None,
                 block: piece.block,
                 test: piece.test || test_file,
                 line: piece.first + 1,
@@ -201,7 +219,7 @@ pub fn build(root: &Path, reader: &mut Reader) -> Result<Map, String> {
                 if map.tiles[to].code.get(line - cut[to].0).is_some_and(|l| l.trim_start().starts_with("#[")) { return None }
                 Some((to, *line, named.get(&(file.as_str(), *line, *byte)).copied()))
             });
-            // `Self { zoom }` is a variable of this function too: the member is the one that leads somewhere
+            // `Self { total }` is a variable of this function too: the member is the one that leads somewhere
             let Some((to, line, member)) = ends.filter(|&(to, _, member)| to != from || member.is_some())
                 .max_by_key(|&(to, _, member)| (member.is_some(), to != from)) else { continue };
 
@@ -227,10 +245,18 @@ pub fn build(root: &Path, reader: &mut Reader) -> Result<Map, String> {
     for (tile, member, path, Held { at: (line, byte), hold, many, maybe, any }) in held {
         let Some(target) = names.get(&(path, line, byte)) else { continue }; // a library's
         let Some(&to) = place.get(&(target.file.as_str(), target.at.0)) else { continue };
-        // S::Number names a trait and Pos<Window> a label, but neither is in there
+        // S::Number names a trait and Price<Euro> a label, but neither is in there
         let held = &map.tiles[to];
         if (held.kind == "trait" && !any) || (held.kind == "enum" && held.members.is_empty()) { continue }
         map.tiles[tile].holds.push((member, to, hold as u8, many, maybe));
+    }
+
+    // `impl App` can be in any file, and two types can have the same name
+    for (tile, path, line, byte) in types {
+        let mut of = names.get(&(path, line, byte)).and_then(|t| place.get(&(t.file.as_str(), t.at.0))).copied();
+        // `type Row = Line<Cell>;` is only another name for Line. That one can have another name too
+        for _ in 0..8 { if let Some(to) = of && map.tiles[to].kind == "type" { of = map.tiles[to].other_name(); } }
+        map.tiles[tile].of = of.filter(|&to| matches!(map.tiles[to].kind, "struct" | "enum" | "union" | "trait"));
     }
 
     // a call through a trait can end up in any type that has it
@@ -241,6 +267,12 @@ pub fn build(root: &Path, reader: &mut Reader) -> Result<Map, String> {
         let member = map.tiles[of].members.iter().position(|m| m.name == map.tiles[tile].name);
         map.arrows.push(Arrow { from: of, member, to: tile, why: "implemented by".into() });
     }
+
+    let off: Vec<&str> = read.iter().map(|f| f.path.as_str()).filter(|p| links.get(*p).is_some_and(|l| l.off)).collect();
+    if !off.is_empty() { map.left.push(format!("switched off here, for another system or an extra feature: {}", off.join(", "))); }
+    if !left.is_empty() { map.left.push(format!("nothing in the code leads to: {}", left.join(", "))); }
+
+    for (name, folder) in next { map.left.push(format!("{name}, another package it uses. To see it too, open {folder}")); }
 
     map.find_gone(&changes, root);
     map.add_notes(&notes);
@@ -257,9 +289,9 @@ impl<'a> Shown<'a> {
     fn read(files: &'a [files::File], links: &'a HashMap<String, Links>) -> Self {
         let mut it = Self { named: HashSet::new(), files: HashSet::new() };
         let mut all = Vec::new(); // pub use shapes::*
-        // is this the file where a folder starts? src/gpu/mod.rs, src/lib.rs
-        let door = |path: &str| { let inside = path.split_once("src/").map_or(path, |(_, i)| i); inside.matches('/').count() == usize::from(inside.ends_with("/mod.rs")) };
-        for file in files.iter().filter(|f| door(&f.path)) {
+        // is this the file where a folder starts? src/shop/mod.rs, src/lib.rs
+        let door = |file: &files::File| file.inside.matches('/').count() == usize::from(file.inside.ends_with("/mod.rs"));
+        for file in files.iter().filter(|f| door(f)) {
             let lines: Vec<&str> = file.text.lines().collect();
             for item in &file.code.items {
                 let syn::Item::Use(one) = item else { continue };
@@ -275,7 +307,7 @@ impl<'a> Shown<'a> {
             // every `mod` line on the way up to the folder has to say pub
             let mut here = file;
             let mut open = true;
-            while open && !door(&here.path) {
+            while open && !door(here) {
                 let stem = here.path.trim_end_matches("/mod.rs").trim_end_matches(".rs").rsplit('/').next().unwrap_or_default();
                 open = here.open || all.iter().any(|name| name == stem);
                 match here.parent.as_ref().and_then(|up| files.iter().find(|f| f.path == *up)) { Some(up) => here = up, None => break }
@@ -387,7 +419,7 @@ impl Map {
         arrows
     }
 
-    // "gpu", "gpu/view.rs", "Project::apply" or "Camera.zoom"
+    // "shop", "shop/cart.rs", "Cart::add" or "Cart.total"
     fn place(&self, name: &str) -> Option<Place> {
         if self.folders.contains_key(name) { return Some(Place::Folder(name.into())) }
         if let Some(file) = self.files.iter().position(|f| format!("{}/{}", f.folder, f.name) == name) { return Some(Place::File(file)) }
@@ -400,7 +432,7 @@ impl Map {
 
     pub fn paths(&self) -> HashSet<String> { self.files.iter().map(|f| f.path.clone()).collect() }
 
-    // "Project::apply" or "stand_in"
+    // "Cart::add" or "round_up"
     fn find(&self, name: &str) -> Option<usize> {
         self.tiles.iter().position(|t| match name.rsplit_once("::") {
             Some((owner, name)) => t.name == name && t.owner.as_deref() == Some(owner),
@@ -420,45 +452,8 @@ impl Map {
             let _ = writeln!(text, "{from:>10} -> {}", list.join(", "));
         }
         for Broken { from, to, why } in &self.broken { let _ = writeln!(text, "broken rule: {from} uses {to}. {why}"); }
+        for left in &self.left { let _ = writeln!(text, "not on the map: {left}"); }
         for problem in &self.problems { let _ = writeln!(text, "note: {problem}"); }
         let _ = std::io::stdout().write_all(text.as_bytes()); // nobody listening: fine
-    }
-}
-
-// "src/gpu/view.rs" -> ("gpu", "view.rs"). With several crates the crate comes first
-fn split(path: &str, several: bool) -> (String, String) {
-    let (before, inside) = match path.split_once("src/") {
-        Some((before, inside)) => (before.trim_end_matches('/'), inside),
-        None => ("", path),
-    };
-    let crate_name = before.rsplit('/').next().unwrap_or_default();
-    let (folder, file) = inside.split_once('/').unwrap_or(("", inside));
-    let folder = match (several && !crate_name.is_empty(), folder.is_empty()) {
-        (true, true) => crate_name.to_string(),
-        (true, false) => format!("{crate_name}/{folder}"),
-        (false, true) => "main".to_string(),
-        (false, false) => folder.to_string(),
-    };
-    (folder, file.to_string())
-}
-
-fn crates(files: &[files::File]) -> usize {
-    let mut found: Vec<&str> = files.iter().filter_map(|f| f.path.split_once("src/").map(|(before, _)| before)).collect();
-    found.sort();
-    found.dedup();
-    found.len()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paths_become_folders() {
-        let split = |path, several| { let (a, b) = split(path, several); format!("{a} | {b}") };
-        assert_eq!(split("src/main.rs", false), "main | main.rs");
-        assert_eq!(split("src/project/history/step.rs", false), "project | history/step.rs");
-        assert_eq!(split("crates/egui/src/ui.rs", true), "egui | ui.rs");
-        assert_eq!(split("crates/egui/src/style/a.rs", true), "egui/style | a.rs");
     }
 }
