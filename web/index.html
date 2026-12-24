@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strata</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<canvas id="map" tabindex="0" aria-label="Map of the code"></canvas>
+
+<header>
+  <button id="back" title="Back (Backspace)" disabled>←</button>
+  <button id="ahead" title="Forward (Shift + Backspace)" disabled>→</button>
+  <button id="whole" title="The whole map (F)">Whole map</button>
+  <nav id="where"></nav>
+  <span id="state" role="status"></span>
+  <label title="Show the tests too (T)"><input type="checkbox" id="tests"> Tests</label>
+  <button id="find">Search <kbd>/</kbd></button>
+</header>
+
+<aside id="steps" hidden></aside>
+<aside id="pins" hidden></aside>
+<aside id="panel"></aside>
+<div id="tour" hidden></div>
+<div id="peek" hidden></div>
+
+<div id="search" hidden>
+  <div>
+    <input id="query" type="text" placeholder="A function, a type, a file…" autocomplete="off" spellcheck="false">
+    <ul id="found"></ul>
+  </div>
+</div>
+
+<script type="module" src="/main.js"></script>
+</body>
+</html>

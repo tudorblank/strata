@@ -1,0 +1,128 @@
+# What the code can't say about itself. One line each:
+#   folder = what it's for
+#   folder/file.rs = what it's for
+#   Type, Type::function or Type.member = what to know about it
+#   Type::function -> Type::function = why there's an arrow the code doesn't show
+#   never folder -> folder = why not. Broken ones turn red. * is every folder
+#   tour: its name, and below it one line per stop: > where = what to know there
+
+main = Starts Komal
+app = Runs the window and decides when to draw
+input = Turns the mouse and keys into plain facts
+gui = The window's contents: the dock and its panels
+action = Everything that can change a project
+project = One open file and its whole history
+raster = The pixels themselves, cut into tiles
+gpu = Puts the pixels on screen
+theme = Colors, and which color is used where
+utils = Plain values for all: positions, colors
+
+main/main.rs = Where it all starts
+app/app.rs = Holds the parts together and runs one frame
+app/pace.rs = Keeps us from drawing thousands of frames per second
+app/wake.rs = Sleeps until something needs a new frame
+
+input/event.rs = What the window tells us, in our own words
+input/focus.rs = Who gets the keyboard: Komal, a text field, or nobody
+input/frame.rs = One frame of input, read-only
+input/input.rs = The gate: every event goes through here first
+input/key.rs = One key, from down to up: a tap or a hold
+input/key_set.rs = All keys, or all mouse buttons, together
+input/panel_input.rs = The part of the input that belongs to one panel
+input/press.rs = Follows one mouse press from start to end
+
+gui/gui.rs = Owns the dock and the colors, draws the window
+gui/panel.rs = What every panel has: a title, input and draw
+gui/canvas/canvas.rs = The canvas: pan, zoom, and showing the picture
+gui/graph/graph.rs = The node graph. Empty for now
+
+action/action.rs = The list of actions, and which ones undo brings back
+action/log.rs = What happened, oldest first
+
+project/project.rs = One open file. Every change goes through apply
+project/state.rs = Everything undo brings back
+project/camera.rs = Which part of the canvas you're looking at
+project/workspace.rs = All open projects, and the active one
+project/history/history.rs = Every step, as a tree. Undo, redo, branches
+project/history/step.rs = One step: the whole project as it was
+
+raster/tile.rs = 64 by 64 pixels
+raster/tile_key.rs = Which tile a pixel is in
+raster/tile_grid.rs = All tiles of one picture. Copies share what's the same
+raster/pyramid.rs = The picture at half size, a quarter, and so on, for zooming out
+
+gpu/setup.rs = Asks for a graphics card that can hold big pictures
+gpu/view.rs = Which tiles are visible, and where
+gpu/tile_store.rs = The tiles that are on the graphics card
+gpu/composer.rs = Puts the visible tiles together into one picture
+gpu/renderer.rs = Draws the checkerboard and the picture
+gpu/tests.rs = Draws for real and checks the pixels
+
+theme/theme.rs = The colors themselves
+theme/palette.rs = Which color does which job
+
+utils/pos.rs = Positions that know what they measure
+utils/color.rs = Colors, straight and premultiplied
+
+# --- functions and types. Only what your comments don't say already
+
+CanvasRenderer::update = Compares this frame with the last one, and only does what's different
+Viewer = What the dock passes on to every panel
+
+# --- libraries call these, so the code doesn't show who does
+
+Komal::run -> Paced::window_event = The window calls it for everything that happens
+Paced::window_event -> Komal::raw_input_hook = egui calls it at the start of a frame
+Paced::window_event -> Komal::ui = egui calls it once per frame
+Gui::show -> Viewer::ui = The dock calls it for every panel you can see
+CanvasPanel::draw -> CanvasCallback::prepare = Handed to egui, which then calls
+CanvasPanel::draw -> CanvasCallback::paint = Handed to egui, which then calls
+
+# --- tours
+
+tour: You move the mouse, the canvas moves
+> Paced::window_event = Everything that happens to the window comes in here. It all goes on to egui. Only a drawn frame has to rest, so we never draw more than 240 per second.
+> Komal::raw_input_hook = A frame starts. egui shows us what happened since the last one, before it looks at it itself.
+> Input::gate = We keep a copy of everything. If a panel already has the mouse, egui doesn't get to see it move.
+> Input::poll = Those events become plain facts: which keys are down, where the mouse is, which press goes on. Nobody after this has to know what egui calls things.
+> Gui::show = The window is drawn: the status bar, and the dock with its panels.
+> Panel::ui = The same for every panel. First its input, then its drawing. Each one only gets the part of the input that's its own.
+> CanvasPanel::input = Middle-drag and the wheel become an action, PanCamera. The canvas doesn't move anything itself.
+> Project::apply = Every change goes through here. Undo doesn't bring the camera back, so it goes straight to the camera, and into the log.
+> Camera::pan_by = And there it moves. Two numbers.
+> CanvasPanel::draw = In the same frame: where is the picture now? Handed to egui together with the tiles, which costs almost nothing.
+> CanvasRenderer::update = The same tiles as before, only somewhere else? Then the picture isn't made again, only moved.
+> CanvasCallback::paint = The checkerboard with the picture on top. Now you see it move.
+
+tour: One painted square, and its undo
+> Action.PaintSquare = There's no brush yet, so only tests paint for now. A brush will go the same way.
+> Action::history_bound = Should undo bring it back? For this one, yes: it becomes a step of the kind Paint.
+> Project::apply = So it isn't done here. It's handed to the history.
+> History::edit = Copy, change, tidy up, and a new step only if something is really different. Nobody can forget one of these, because there's no other way in.
+> ProjectState::change = Here it's painted, pixel by pixel, on the copy.
+> TileGrid::set = Which tile is the pixel in? A tile only exists where something was painted.
+> TileGrid::tile_mut = The step before still has this tile too? Then it's copied first. That's why old steps never change, and why everything else is shared.
+> ProjectState::settle = Tiles you erased completely go away. Tiles that look the same as before are shared again.
+> Step = A step holds the whole project as it was. That sounds big, but only the tiles that changed take new memory.
+> History::undo = Undo: go to the step before. Nothing is calculated back.
+> History::go_to = It only changes which step we're at, and remembers the way back for redo. The steps you undid stay.
+
+tour: From tiles to your screen
+> CanvasView = Where the canvas is on screen, in screen pixels, from the camera's position and zoom.
+> CanvasCallback::prepare = egui is about to draw, and asks us to get ready.
+> CanvasRenderer::update = Four questions: did the pixels change, which tiles are visible, is the last picture still right, and where does it go?
+> Pyramid::update = The picture at half size, a quarter, and so on. Only what changed is made again. This is why zooming out stays fast.
+> CanvasView::visible = Which size, and which tiles of it. The work depends on your screen, not on how big the picture is.
+> Composer::compose = Puts the visible tiles together into one picture. Only so many new ones are sent per frame. The rest get a blurry stand-in until the next one.
+> TileStore::find = Is this tile on the graphics card already? Then there's nothing to send.
+> TileStore::send = No? It gets a slot. The ones this frame uses are never pushed out.
+> CanvasCallback::paint = The checkerboard with the picture on top, onto the screen.
+
+# --- rules. Yours to decide: take away the # to switch one on
+
+# never utils -> * = Plain values know nothing about Komal
+# never raster -> gui = Pixels don't know about windows
+# never raster -> gpu = Pixels don't know how they're shown
+# never project -> gui = A project works without a window, like in the tests
+# never project -> gpu = A project doesn't know how it's shown
+# never input -> gui = Input says what happened, not what it's for
