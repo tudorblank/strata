@@ -7,8 +7,26 @@ description = "Turns a Rust codebase into a map you can zoom into"
 [dependencies]
 syn = { version = "2", features = ["full", "visit"] }                # where each item starts and ends
 proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"        # code -> its loose words
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+wgpu = "31"        # draws everything
+winit = "0.30"     # the window, the mouse and the keys
+swash = "0.2"      # letters -> pixels
+fontdb = "0.23"    # which fonts are installed
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] } # copy and paste
+bytemuck = { version = "1", features = ["derive"] }
+indexmap = "2"     # lists you can look things up in, that keep their order
+pollster = "1"     # waits for the graphics card
+rfd = "0.18"       # the system's own window to choose a folder
+png = { version = "0.18", optional = true }
+
+[features]
+check = ["dep:png"] # drives the window without a screen, for the checks
+
 [profile.dev]
 opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,7 +1,8 @@
 use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
-use syn::{Attribute, Fields, Ident, ImplItem, Item, TraitItem, Type, Visibility};
+use syn::{Attribute, Fields, GenericArgument, Ident, ImplItem, Item, PathArguments, TraitItem, Type, Visibility};
 
+use crate::data::Kind;
 use crate::fails::{Fails, Place};
 use crate::holds::{held, signature, Held, Signature};
 
@@ -9,10 +10,11 @@ use crate::holds::{held, signature, Held, Signature};
 pub type At = (usize, usize);
 
 // one piece of code: a function, a struct, a constant... Lines count from 0
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Piece {
-    pub kind: &'static str,
+    pub kind: Kind,
     pub name: String,
+    pub at: At, // its name
     pub owner: Option<String>, // the type it belongs to
     pub block: Option<String>, // "impl Animal for Dog"
     pub of_trait: Option<At>, // where that trait's name is written
@@ -45,9 +47,9 @@ pub fn open(vis: &Visibility) -> Open {
 }
 
 // what a type is made of: a field, a variant, a field of a variant, a function every type with this trait has
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Member {
-    pub kind: &'static str,
+    pub kind: Kind,
     pub name: String, // "0", "1"... when it has none
     pub ty: String,
     pub inside: Option<usize>, // the variant it belongs to
@@ -70,17 +72,17 @@ pub fn read(code: &syn::File, text: &str) -> Vec<Piece> {
 fn items(list: &[Item], test: bool, lines: &[&str], out: &mut Vec<Piece>) {
     for item in list {
         let (kind, name) = match item {
-            Item::Fn(i) => ("fn", i.sig.ident.to_string()),
-            Item::Struct(i) => ("struct", i.ident.to_string()),
-            Item::Enum(i) => ("enum", i.ident.to_string()),
-            Item::Union(i) => ("union", i.ident.to_string()),
-            Item::Trait(i) => ("trait", i.ident.to_string()),
-            Item::Type(i) => ("type", i.ident.to_string()),
-            Item::Const(i) => ("const", i.ident.to_string()),
-            Item::Static(i) => ("static", i.ident.to_string()),
+            Item::Fn(i) => (Kind::Fn, &i.sig.ident),
+            Item::Struct(i) => (Kind::Struct, &i.ident),
+            Item::Enum(i) => (Kind::Enum, &i.ident),
+            Item::Union(i) => (Kind::Union, &i.ident),
+            Item::Trait(i) => (Kind::Trait, &i.ident),
+            Item::Type(i) => (Kind::Type, &i.ident),
+            Item::Const(i) => (Kind::Const, &i.ident),
+            Item::Static(i) => (Kind::Static, &i.ident),
             Item::Macro(i) => {
-                let called = i.mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
-                ("macro", i.ident.as_ref().map(|name| name.to_string()).unwrap_or(called))
+                let Some(name) = i.ident.as_ref().or(i.mac.path.segments.last().map(|s| &s.ident)) else { continue };
+                (Kind::Macro, name)
             }
             Item::Mod(i) => {
                 if let Some((_, inner)) = &i.content { items(inner, test || is_test(&i.attrs), lines, out); }
@@ -93,7 +95,7 @@ fn items(list: &[Item], test: bool, lines: &[&str], out: &mut Vec<Piece>) {
             _ => continue,
         };
         let test = test || is_test(attributes(item));
-        let owner = matches!(kind, "struct" | "enum" | "union" | "trait").then(|| name.clone());
+        let owner = kind.is_type().then(|| name.to_string());
         let mut one = piece(kind, name, owner, item, test, lines);
         one.members = members(item, lines);
         one.open = visibility(item);
@@ -110,23 +112,24 @@ fn items(list: &[Item], test: bool, lines: &[&str], out: &mut Vec<Piece>) {
 }
 
 fn implementation(i: &syn::ItemImpl, test: bool, lines: &[&str], out: &mut Vec<Piece>) {
-    let name = type_name(&i.self_ty);
+    let name = type_name(&i.self_ty, &i.generics);
     let (owner, of_type) = (name.map(|n| n.to_string()), name.map(|n| at(n.span().start(), lines)));
     let of_trait = i.trait_.as_ref().and_then(|(_, path, _)| path.segments.last()).map(|s| at(s.ident.span().start(), lines));
     let (first, last) = range(i);
 
-    // a tiny one stays whole: impl Unit for Meter { type Number = i32; }
-    if last - first < 3 {
+    // a tiny one stays whole: impl Unit for Meter { type Number = i32; }. And one with nothing in it, however long
+    if last - first < 3 || i.items.is_empty() {
         let name = match &i.trait_ {
-            Some((_, path, _)) => path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default(),
-            None => "impl".into(),
+            Some((_, path, _)) => path.segments.last().map(|s| s.ident.clone()),
+            None => None,
         };
+        let name = name.unwrap_or_else(|| syn::Ident::new("impl", i.impl_token.span));
         // with one function in it, it's just that function
         let (kind, name) = match &i.items[..] {
-            [ImplItem::Fn(only)] => ("fn", only.sig.ident.to_string()),
-            _ => ("impl", name),
+            [ImplItem::Fn(only)] => (Kind::Fn, only.sig.ident.clone()),
+            _ => (Kind::Impl, name),
         };
-        let mut whole = piece(kind, name, owner, i, test, lines);
+        let mut whole = piece(kind, &name, owner, i, test, lines);
         (whole.of_trait, whole.of_type) = (of_trait, of_type);
         if let [only @ ImplItem::Fn(_)] = &i.items[..] { about(&mut whole, only, lines); }
         out.push(whole);
@@ -136,9 +139,13 @@ fn implementation(i: &syn::ItemImpl, test: bool, lines: &[&str], out: &mut Vec<P
     let header = header(i, lines);
     for inner in &i.items {
         let (kind, name) = match inner {
-            ImplItem::Fn(f) => ("fn", f.sig.ident.to_string()),
-            ImplItem::Const(c) => ("const", c.ident.to_string()),
-            ImplItem::Type(t) => ("type", t.ident.to_string()),
+            ImplItem::Fn(f) => (Kind::Fn, &f.sig.ident),
+            ImplItem::Const(c) => (Kind::Const, &c.ident),
+            ImplItem::Type(t) => (Kind::Type, &t.ident),
+            ImplItem::Macro(m) => { // it can write anything
+                let Some(name) = m.mac.path.segments.last() else { continue };
+                (Kind::Macro, &name.ident)
+            }
             _ => continue,
         };
         let mut one = piece(kind, name, owner.clone(), inner, test, lines);
@@ -161,11 +168,11 @@ fn about(one: &mut Piece, item: &ImplItem, lines: &[&str]) {
     };
 }
 
-fn piece(kind: &'static str, name: String, owner: Option<String>, item: &impl Spanned, test: bool, lines: &[&str]) -> Piece {
+fn piece(kind: Kind, name: &Ident, owner: Option<String>, item: &impl Spanned, test: bool, lines: &[&str]) -> Piece {
     let (mut first, last) = range(item);
     // the comment right above belongs to it
     while first > 0 && lines.get(first - 1).is_some_and(|l| l.trim_start().starts_with("//")) { first -= 1; }
-    Piece { kind, name, owner, block: None, of_trait: None, of_type: None, first, last, test, open: Open::No, signature: Signature::default(), fails: Vec::new(), derives: Vec::new(), members: Vec::new() }
+    Piece { kind, name: name.to_string(), at: at(name.span().start(), lines), owner, block: None, of_trait: None, of_type: None, first, last, test, open: Open::No, signature: Signature::default(), fails: Vec::new(), derives: Vec::new(), members: Vec::new() }
 }
 
 fn members(item: &Item, lines: &[&str]) -> Vec<Member> {
@@ -175,14 +182,14 @@ fn members(item: &Item, lines: &[&str]) -> Vec<Member> {
         Item::Union(i) => fields(&Fields::Named(i.fields.clone()), None, lines, &mut out),
         Item::Enum(i) => for variant in &i.variants {
             let place = out.len();
-            out.push(member("variant", Some(&variant.ident), String::new(), None, variant, lines));
+            out.push(member(Kind::Variant, Some(&variant.ident), String::new(), None, variant, lines));
             fields(&variant.fields, Some(place), lines, &mut out);
         },
         Item::Trait(i) => for inner in &i.items {
             let (kind, name) = match inner {
-                TraitItem::Fn(f) => ("fn", &f.sig.ident),
-                TraitItem::Const(c) => ("const", &c.ident),
-                TraitItem::Type(t) => ("type", &t.ident),
+                TraitItem::Fn(f) => (Kind::Fn, &f.sig.ident),
+                TraitItem::Const(c) => (Kind::Const, &c.ident),
+                TraitItem::Type(t) => (Kind::Type, &t.ident),
                 _ => continue,
             };
             let mut one = member(kind, Some(name), String::new(), None, inner, lines);
@@ -197,7 +204,7 @@ fn members(item: &Item, lines: &[&str]) -> Vec<Member> {
 fn fields(list: &Fields, inside: Option<usize>, lines: &[&str], out: &mut Vec<Member>) {
     for (number, field) in list.iter().enumerate() {
         let ty = field.ty.span().source_text().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut one = member("field", field.ident.as_ref(), ty, inside, field, lines);
+        let mut one = member(Kind::Field, field.ident.as_ref(), ty, inside, field, lines);
         if field.ident.is_none() { one.name = number.to_string(); }
         one.open = open(&field.vis);
         one.holds = held(&field.ty, lines);
@@ -205,7 +212,7 @@ fn fields(list: &Fields, inside: Option<usize>, lines: &[&str], out: &mut Vec<Me
     }
 }
 
-fn member(kind: &'static str, name: Option<&syn::Ident>, ty: String, inside: Option<usize>, item: &impl Spanned, lines: &[&str]) -> Member {
+fn member(kind: Kind, name: Option<&syn::Ident>, ty: String, inside: Option<usize>, item: &impl Spanned, lines: &[&str]) -> Member {
     let span = item.span();
     Member {
         kind, ty, inside, open: Open::No, holds: Vec::new(), takes: "",
@@ -237,10 +244,20 @@ fn header(i: &syn::ItemImpl, lines: &[&str]) -> String {
     text.split('{').next().unwrap_or_default().trim().to_string()
 }
 
-fn type_name(ty: &Type) -> Option<&Ident> {
+// the type that gets it. `impl Sell for Arc<Shop>` is something a Shop can do: the Arc is only how you hold it
+fn type_name<'a>(ty: &'a Type, own: &syn::Generics) -> Option<&'a Ident> {
     match ty {
-        Type::Path(path) => path.path.segments.last().map(|s| &s.ident),
-        Type::Reference(to) => type_name(&to.elem),
+        Type::Path(path) => {
+            let last = path.path.segments.last()?;
+            let PathArguments::AngleBracketed(list) = &last.arguments else { return Some(&last.ident) };
+            if !["Arc", "Rc", "Box", "Pin"].iter().any(|name| last.ident == name) { return Some(&last.ident) }
+            let inner = list.args.iter().find_map(|one| match one {
+                GenericArgument::Type(ty @ (Type::Path(_) | Type::Reference(_))) => type_name(ty, own),
+                _ => None,
+            });
+            inner.filter(|name| !own.type_params().any(|t| t.ident == **name)).or(Some(&last.ident)) // Box<T>: any type
+        }
+        Type::Reference(to) => type_name(&to.elem, own),
         Type::TraitObject(object) => object.bounds.iter().find_map(|bound| match bound {
             syn::TypeParamBound::Trait(t) => t.path.segments.last().map(|s| &s.ident),
             _ => None,
@@ -249,10 +266,10 @@ fn type_name(ty: &Type) -> Option<&Ident> {
     }
 }
 
-// #[test] or #[cfg(test)]
+// #[test], #[bench] or #[cfg(test)]
 fn is_test(attributes: &[Attribute]) -> bool {
     attributes.iter().any(|a| {
-        a.path().is_ident("test")
+        a.path().is_ident("test") || a.path().is_ident("bench")
             || (a.path().is_ident("cfg") && a.parse_args::<syn::Path>().is_ok_and(|p| p.is_ident("test")))
     })
 }
@@ -331,13 +348,24 @@ mod tests {
         let found = read(CODE);
         let short: Vec<_> = found.iter().map(|p| (p.kind, p.name.as_str(), p.first, p.last, p.test)).collect();
         assert_eq!(short, [
-            ("struct", "Step", 2, 5, false), // with its comment
-            ("impl", "Mark", 7, 7, false),
-            ("fn", "fmt", 10, 12, false),
-            ("fn", "works", 17, 18, true),
+            (Kind::Struct, "Step", 2, 5, false), // with its comment
+            (Kind::Impl, "Mark", 7, 7, false),
+            (Kind::Fn, "fmt", 10, 12, false),
+            (Kind::Fn, "works", 17, 18, true),
         ]);
         assert_eq!(found[2].block.as_deref(), Some("impl fmt::Display for Step"));
         assert_eq!(found[2].owner.as_deref(), Some("Step"));
+    }
+
+    #[test]
+    fn knows_whose_it_is() {
+        let owner = |code: &str| read(code)[0].owner.clone().unwrap_or_default();
+        for (code, name) in [("impl A for B { fn a() {} }", "B"), ("impl A for Arc<B> { fn a() {} }", "B"), ("impl A for Pin<&mut x::B<u8>> { fn a() {} }", "B"), ("impl A for &B { fn a() {} }", "B"),
+            ("impl<T: A> A for Box<T> { fn a() {} }", "Box"), ("impl A for Vec<B> { fn a() {} }", "Vec"), ("impl A for Box<dyn C> { fn a() {} }", "Box")] {
+            assert_eq!(owner(code), name, "{code}");
+        }
+        assert_eq!(read("impl B {\n\n    make! { a }\n}")[0].kind, Kind::Macro); // we can't look inside, but it's there
+        assert!(read("#[bench]\nfn a() {}")[0].test);
     }
 
     #[test]
@@ -346,12 +374,12 @@ mod tests {
         let found: Vec<_> = read(code).into_iter().flat_map(|p| p.members).collect();
         let short: Vec<_> = found.iter().map(|m| (m.kind, m.name.as_str(), m.ty.as_str(), m.inside, m.at)).collect();
         assert_eq!(short, [
-            ("field", "0", "u32", None, None),
-            ("field", "1", "Vec<u8>", None, None),
-            ("variant", "Pay", "", None, Some((2, 4))),
-            ("field", "by", "f32", Some(0), Some((2, 10))), // inside Pay
-            ("variant", "Wait", "", None, Some((3, 4))),
-            ("fn", "talk", "", None, Some((6, 7))),
+            (Kind::Field, "0", "u32", None, None),
+            (Kind::Field, "1", "Vec<u8>", None, None),
+            (Kind::Variant, "Pay", "", None, Some((2, 4))),
+            (Kind::Field, "by", "f32", Some(0), Some((2, 10))), // inside Pay
+            (Kind::Variant, "Wait", "", None, Some((3, 4))),
+            (Kind::Fn, "talk", "", None, Some((6, 7))),
         ]);
         assert_eq!(found[1].from, (0, 28)); // é is two bytes
     }

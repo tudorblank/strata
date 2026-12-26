@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::places;
+
 // what the code can't say about itself, written by hand in strata/notes/<project>.txt:
 //   shop = Everything about buying
 //   shop/cart.rs = ...
@@ -20,7 +22,7 @@ pub struct Notes {
 impl Notes {
     pub fn file(root: &Path) -> PathBuf {
         let name = root.file_name().unwrap_or_default().to_string_lossy();
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("notes").join(format!("{name}.txt"))
+        places::home().join("notes").join(format!("{name}.txt"))
     }
 
     // no file: no notes

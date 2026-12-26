@@ -29,50 +29,59 @@ enum Seen {
 }
 
 // these change what's inside, and don't need `&mut` for it: Mutex, RefCell, Cell, atomics
-const FROM_INSIDE: [&str; 17] = ["borrow_mut", "try_borrow_mut", "lock", "try_lock", "write", "try_write", "set", "replace", "take", "swap", "store",
-    "fetch_add", "fetch_sub", "fetch_or", "fetch_and", "get_or_init", "compare_exchange"];
+const FROM_INSIDE: [&str; 24] = ["borrow_mut", "try_borrow_mut", "with_mut", "lock", "try_lock", "write", "try_write", "set", "replace", "take", "swap", "store",
+    "fetch_add", "fetch_sub", "fetch_or", "fetch_and", "fetch_xor", "fetch_nand", "fetch_max", "fetch_min", "fetch_update",
+    "get_or_init", "compare_exchange", "compare_exchange_weak"];
 
-pub struct Uses<'a> {
-    lines: Vec<&'a str>,
+pub struct Uses {
     seen: HashMap<At, Seen>,
-    until: usize, // the last line of the function we're in
+    pub ends: HashMap<At, At>, // `a + b`: the + -> where b ends. Only then it runs
 }
 
-impl<'a> Uses<'a> {
-    pub fn read(code: &syn::File, text: &'a str) -> Self {
-        let mut uses = Self { lines: text.lines().collect(), seen: HashMap::new(), until: 0 };
-        uses.visit_file(code);
-        uses
+impl Uses {
+    pub fn read(code: &syn::File, text: &str) -> Self {
+        let mut it = Finder { lines: text.lines().collect(), found: Self { seen: HashMap::new(), ends: HashMap::new() }, until: 0 };
+        it.visit_file(code);
+        it.found
     }
 
     // `ty`: the member's type. `changing`: names that can change something, from rust-analyzer.
     // None: it's in a macro we can't look into
-    pub fn how(&self, place: At, ty: &str, changing: &HashSet<At>) -> Option<How> {
+    pub fn how(&self, place: At, ty: &str, changing: &HashSet<At>, lines: &[&str]) -> Option<How> {
         let lent = ty.starts_with('&') && ty.split_whitespace().take(2).any(|word| word.ends_with("mut"));
         Some(match *self.seen.get(&place)? {
             Seen::Read => How::Read,
             Seen::Change => How::Change,
             Seen::Make => How::Make,
             Seen::Method(method) if changing.contains(&method) => How::Change,
-            Seen::Method(method) => if FROM_INSIDE.contains(&self.word(method)) { How::MayChange } else { How::Read },
+            Seen::Method(method) => if FROM_INSIDE.contains(&word(lines, method)) { How::MayChange } else { How::Read },
             Seen::Given => if lent { How::MayChange } else { How::Read },
             Seen::Taken(name, until) => {
                 // rust-analyzer marks a variable that can change something wherever it's used
                 let mut later = changing.iter().filter(|&&(line, byte)| (line, byte) >= name && line <= until);
-                if later.any(|&place| self.word(place) == self.word(name)) { How::MayChange } else { How::Read }
+                if later.any(|&place| word(lines, place) == word(lines, name)) { How::MayChange } else { How::Read }
             }
         })
     }
 
-    // the name that starts here
-    fn word(&self, (line, byte): At) -> &str {
-        let rest = self.lines.get(line).and_then(|l| l.get(byte..)).unwrap_or_default();
-        rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default()
-    }
+}
 
+// the name that starts here
+fn word<'a>(lines: &[&'a str], (line, byte): At) -> &'a str {
+    let rest = lines.get(line).and_then(|l| l.get(byte..)).unwrap_or_default();
+    rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default()
+}
+
+struct Finder<'a> {
+    lines: Vec<&'a str>,
+    found: Uses,
+    until: usize, // the last line of the function we're in
+}
+
+impl Finder<'_> {
     fn note(&mut self, name: &impl Spanned, seen: Seen) {
         let place = at(name.span().start(), &self.lines);
-        self.seen.insert(place, seen);
+        self.found.seen.insert(place, seen);
     }
 
     // Order::Paid: the last name is what counts
@@ -114,8 +123,9 @@ impl<'a> Uses<'a> {
     }
 }
 
-impl<'ast> Visit<'ast> for Uses<'_> {
+impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_expr(&mut self, e: &'ast Expr) {
+        if let Expr::Binary(b) = e { self.found.ends.insert(at(b.op.span().start(), &self.lines), at(b.right.span().end(), &self.lines)); }
         match e {
             Expr::Field(_) | Expr::Index(_) => self.place(e, Seen::Read),
             Expr::Assign(a) => { self.place(&a.left, Seen::Change); self.give(&a.right); }
@@ -235,7 +245,7 @@ mod tests {
         let found = Uses::read(&syn::parse_file(&text).unwrap(), &text);
         let changing = text.match_indices("push").map(|(i, _)| (0, i)).collect();
         let is_word = |i: usize| !text[i + 1..].starts_with(|c: char| c.is_alphanumeric()) && !text[..i].ends_with(|c: char| c.is_alphanumeric());
-        text.match_indices('x').filter(|&(i, _)| is_word(i)).filter_map(|(i, _)| found.how((0, i), ty, &changing)).collect()
+        text.match_indices('x').filter(|&(i, _)| is_word(i)).filter_map(|(i, _)| found.how((0, i), ty, &changing, &[&text])).collect()
     }
 
     #[test]
@@ -251,7 +261,7 @@ mod tests {
         assert_eq!(uses("a.x = a.x + 1;"), [Change, Read]);
         assert_eq!(uses("Self { x: 1 };"), [Make]);
         assert_eq!(uses("Self { x };"), [Make]);
-        assert_eq!(uses("a.x.lock();"), [MayChange]); // a Mutex: no `&mut` needed
+        for code in ["a.x.lock();", "a.x.with_mut(f);", "a.x.compare_exchange_weak(1, 2);"] { assert_eq!(uses(code), [MayChange], "{code}"); } // a Mutex: no `&mut` needed
         assert_eq!(uses_of("f(a.x);", "&'a mut Input"), [MayChange]);
         assert_eq!(uses_of("f(a.x);", "&Input"), [Read]);
         assert!(uses("strange! { a => x };").is_empty()); // can't tell

@@ -146,7 +146,7 @@ The studies disagree, because they count differently. Ko 2006: 35% of the time o
 
 **For the map**
 
-- Strata opens a function as soon as its text is about **6 pixels** high (`roomy` in `web/view.js`). Below that you see only a name. So people meet code first in the "just readable" size, the trap.
+- Strata opens a function as soon as its text is about **6 pixels** high. Below that you see only a name. So people meet code first in the "just readable" size, the trap.
 - Better, by this evidence: below about 9 to 10 pixels don't draw letters. Draw the **shape** of the code as bars, and the signature at a readable size on top. Then switch to real code at once. The pixel number is **our guess**. That "almost readable" loses to "clearly not readable" is measured, once.
 - When something is hidden, keep what closes and frames it. Hidden braces cost time.
 - "Related lines" should stay visible by themselves, not on a key.

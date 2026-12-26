@@ -566,7 +566,7 @@ Most useful first. Each with the tool it comes from.
 16. **Save the steps, not the picture.** NDepend. A saved view stays right after the code changes.
 17. **Collect findings while reading.** Understand's lists with colour flags, Sourcetrail's bookmarks with a comment, comments on the map in Visual Studio.
 18. **Striped = not from this project.** Sourcetrail.
-19. **Let an agent ask the same questions.** OpenSourceSourceTrail did it with four read-only tools on top of an HTTP interface. Strata already has a small server.
+19. **Let an agent ask the same questions.** OpenSourceSourceTrail did it with four read-only tools on top of an HTTP interface.
 20. **Fuzzy search that shows the kind of each result.** Sourcetrail. Users praise it by name.
 
 ## Mistakes to avoid

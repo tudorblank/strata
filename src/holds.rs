@@ -13,7 +13,7 @@ pub enum Hold {
     Weak = 4,   // knows it, but doesn't keep it
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Held {
     pub at: At, // the name of what's held
     pub hold: Hold,
@@ -67,22 +67,30 @@ fn bounds<'a>(list: impl Iterator<Item = &'a TypeParamBound>, hold: Hold, many: 
 }
 
 // what a function says about itself, before its body
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Signature {
     pub takes: &'static str, // "&self", "&mut self", "self", or nothing
     pub text: String,        // without `pub fn`, on one line
     pub gives: String,       // what comes out
 }
 
+// what it can do with its own value: self: Pin<&mut Self> only borrows it
+fn receives(ty: &Type) -> &'static str {
+    match ty {
+        Type::Reference(r) if r.mutability.is_some() => "&mut self",
+        Type::Reference(_) => "&self",
+        Type::Path(p) => {
+            let Some(last) = p.path.segments.last() else { return "self" };
+            if last.ident == "Arc" || last.ident == "Rc" { return "&self" } // one of many: the value itself stays
+            let PathArguments::AngleBracketed(list) = &last.arguments else { return "self" };
+            list.args.iter().find_map(|a| if let GenericArgument::Type(inner) = a { Some(receives(inner)) } else { None }).unwrap_or("self")
+        }
+        _ => "self",
+    }
+}
+
 pub fn signature(sig: &syn::Signature) -> Signature {
-    let takes = match sig.receiver() {
-        None => "",
-        Some(me) => match &*me.ty {
-            Type::Reference(r) if r.mutability.is_some() => "&mut self",
-            Type::Reference(_) => "&self",
-            _ => "self", // Self, Box<Self>, Arc<Self>
-        },
-    };
+    let takes = sig.receiver().map_or("", |me| receives(&me.ty));
     let line = |text: Option<String>| text.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").replace("( ", "(").replace(", )", ")");
     let text = line(sig.span().source_text());
     let gives = match &sig.output { ReturnType::Type(_, ty) => line(ty.span().source_text()), ReturnType::Default => String::new() };
@@ -118,7 +126,10 @@ mod tests {
         let read = |code: &str| { let f: syn::ItemFn = syn::parse_str(code).unwrap(); let s = signature(&f.sig); (s.takes, s.text, s.gives) };
         assert_eq!(read("pub fn edit(\n    &mut self,\n    by: i32,\n) -> bool { true }"), ("&mut self", "edit(&mut self, by: i32) -> bool".into(), "bool".into()));
         assert_eq!(read("fn take(self) {}").0, "self");
-        assert_eq!(read("fn share(self: &Arc<Self>) {}").0, "&self");
+        for (code, takes) in [("&Arc<Self>", "&self"), ("Arc<Self>", "&self"), ("Pin<&mut Self>", "&mut self"), ("std::pin::Pin<&Self>", "&self"), ("Pin<Arc<Self>>", "&self"),
+            ("Box<Self>", "self"), ("Pin<Box<Self>>", "self"), ("Self", "self"), ("Shop<T>", "self")] {
+            assert_eq!(read(&format!("fn a(self: {code}) {{}}")).0, takes, "{code}");
+        }
         assert_eq!(read("fn new() -> Self { Self }"), ("", "new() -> Self".into(), "Self".into()));
     }
 }

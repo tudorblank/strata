@@ -173,7 +173,7 @@ Cities do well on "which parts are big or messy" questions, and not on reading c
 ### What it means for Strata
 
 - The layout follows the folder structure. Good, that is what the evidence prefers.
-- **A risk in the code today:** after every save, `pack()` in `web/layout.js` picks the best column height again. One longer function can push boxes into another column, which is the expensive kind of move. `placeFolders()` can also move a whole folder to another row when a new use appears.
+- **A risk in the code that day** (solved since, see [00](00_overview_and_comparison.md)): after every save, `pack()` picked the best column height again. One longer function can push boxes into another column, which is the expensive kind of move. `placeFolders()` can also move a whole folder to another row when a new use appears.
 - Showing where hits land on the map is one of the few things maps are proven good at.
 
 ### Gaps
@@ -282,7 +282,7 @@ People care most about **why** something changed and **what it may break**. Show
 - "Did I introduce any unwanted changes?" got the highest score of all questions, 4.12 of 5 ([Yoo, Murphy 2023](https://homes.cs.washington.edu/~jmsy/pubs/breaking-the-bento-box-icsme2023.pdf)).
 - **Splitting a change by topic** ([di Biase and others 2019](https://arxiv.org/pdf/1805.10978)). 28 professionals and graduate students, half got one mixed change, half got it split in two. Wrong alarms: 1 against 6 in total (p=.03). Real defects found: 17 against 20, no real difference. No better understanding of the reason.
 - **Changes drawn as a graph** ([ReviewVis 2023, abstract only](https://www.zora.uzh.ch/entities/publication/7e55e778-46a1-4a5c-8aca-b776ce1523dd/full)). 9 professionals plus surveys. They liked it. No measured gain.
-- **A map while an AI agent writes the code** ([Vibe-GUIDE 2026, preprint](https://arxiv.org/pdf/2609.23859)). 16 developers, 8 with a module graph and chat, 8 with chat only. Total understanding was about the same (median 6.0 against 5.5 of 16). The graph group knew the **relationships** better (37 against 27 of 44 points), but **where things are in the code** worse (7 against 17). Very small and not yet peer reviewed, but it is the closest test to "a map of a project that keeps changing".
+- **A map while an AI agent writes the code** ([Vibe-GUIDE 2026, preprint](https://arxiv.org/pdf/2609.23859)). 16 developers, 8 with a module graph and chat, 8 with chat only. Total understanding was about the same (median 6.0 against 5.5 of 16). *Correction, 26 December: the differences below may be luck, see [13](13_what_people_need.md).* The graph group knew the **relationships** better (37 against 27 of 44 points), but **where things are in the code** worse (7 against 17). Very small and not yet peer reviewed, but it is the closest test to "a map of a project that keeps changing".
 
 ### What it means for Strata
 
@@ -456,5 +456,5 @@ Ranked by strength of evidence. "Need" = do people have this problem? "Fix" = wa
 
 - Not opened in full: Ghoniem 2004, Holten 2006, Piorkowski 2016, Scanniello 2018, Nugroho 2009, ReviewVis 2023, Fritz and Murphy 2010, and the two studies on stable graph layouts. They are marked where used.
 - Counts in Ko 2007: digits missing in the text I could read.
-- Not searched: layout of class diagrams. Searched but nothing found: whether the order of changes in a review matters.
+- Not searched: layout of class diagrams. Whether the order of changes in a review matters: nothing found then, but there are studies. See [13](13_what_people_need.md) and [14](14_changes_learning_ai.md).
 - Code Canvas (the Microsoft research prototype) and ExplorViz: their papers did not open, so they are not used here.

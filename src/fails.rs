@@ -13,7 +13,7 @@ pub enum Fail {
     Index = 2, // a[i]: only if there's no such place
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Place { pub at: At, pub length: usize, pub fail: Fail }
 
 pub struct Fails<'a> { lines: &'a [&'a str], found: Vec<Place> }

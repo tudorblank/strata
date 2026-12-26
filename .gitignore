@@ -1,4 +1,5 @@
 target/
 bin/
-# yours: what you write about your own projects
+# yours: what you write about your own projects, and where you were in them
 notes/
+memory/

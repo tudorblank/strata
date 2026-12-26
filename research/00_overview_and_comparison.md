@@ -1,6 +1,6 @@
 # Strata next to everything else
 
-About 80 tools, looked up on 24 December 2026. This page is the summary. The proof and the links are in the other eight files:
+About 80 tools, looked up on 24 December 2026, and more on 25 and 26 December. This page is the summary. The proof and the links are in the other files. **What to build next is in [15](15_what_to_build_next.md).**
 
 | File | What's in it |
 |---|---|
@@ -12,6 +12,13 @@ About 80 tools, looked up on 24 December 2026. This page is the summary. The pro
 | [06_how_people_read_rust.md](06_how_people_read_rust.md) | what's hard about reading Rust, and what people ask for |
 | [07_how_the_mind_reads_code.md](07_how_the_mind_reads_code.md) | eyes, memory, colors, and code that's too small |
 | [08_design_of_zoomable_maps.md](08_design_of_zoomable_maps.md) | what to show at which distance, arrows, colors, movement |
+| [09_iris.md](09_iris.md) | Iris, read closely: how it finds links, what's worth taking |
+| [10_more_tools.md](10_more_tools.md) | more relatives: Blast Radius, Maintrail, ruscal and others |
+| [11a](11a_using_it_on_ripgrep.md), [11b](11b_using_it_on_tokio.md) | 24 hard questions about ripgrep and tokio, answered with Strata and with plain search |
+| [12_what_data_is_possible.md](12_what_data_is_possible.md) | what rust-analyzer and the compiler can still tell us, tried and timed |
+| [13_what_people_need.md](13_what_people_need.md) | what Rust developers ask for, and new studies on code written by AI |
+| [14_changes_learning_ai.md](14_changes_learning_ai.md) | changes over time, learning a project, AI helpers |
+| [15_what_to_build_next.md](15_what_to_build_next.md) | **the ranked list**, and what isn't true in Strata today |
 
 **How sure is this?** Nobody ran the other tools. It comes from their source code, their manuals and what users wrote. "?" means we couldn't find out. What we measured ourselves is marked **measured**.
 
@@ -59,9 +66,9 @@ RustRover and the other JetBrains editors can do much of this too, as lists insi
 | Part | What most of them do | What Strata does | Better or worse? |
 |---|---|---|---|
 | Finding links | tree-sitter plus own rules. Fast, works on broken code, but guesses | rust-analyzer. Slower, but right | **Better.** The wrong arrows users complain about come from guessing |
-| Storing | SQLite (Sourcetrail) or one index file (CodeScape) | nothing stored, one JSON in memory | fine at our size |
+| Storing | SQLite (Sourcetrail) or one index file (CodeScape) | nothing stored, one map in memory | fine at our size |
 | Placing boxes | layers: who uses is above what's used (CodeScape, Structure101). Or a force layout, where everything pushes everything | own columns, in the order of the file, remembered between saves | Easy to read and it stays put, but position says nothing about who uses whom |
-| Drawing | wgpu (CodeScape), plain 2D canvas (blockviz), WebGL, Graphviz pictures | plain 2D canvas | fine: under 2 ms a picture (**measured**) |
+| Drawing | wgpu (CodeScape), plain 2D canvas (blockviz), WebGL, Graphviz pictures | wgpu, a native window. A plain 2D canvas until 26 December | fine either way |
 | Opening a box | when its *contents* are readable. Codebase Atlas uses two limits, so it doesn't flicker | the same: when you can read most names in it, with two limits | taken from them |
 | Arrows | all of them, faint. Or only the ones that go the wrong way | folders far out, then only for what you clicked | fits what the studies say |
 | After a save | read everything again. Few re-read only what changed | rust-analyzer stays open, about 0.4 s (**measured**, it was 3.7 s) | **Better**, but it takes 2.8 GB of memory |
@@ -155,8 +162,27 @@ Someone who had never seen that project answered ten questions with Strata, and 
 | Coming back, you started from nothing | "Where you were" | the next place is mostly a recent one (3 studies) |
 | Nothing said where it can crash | "Where it can crash", and on each function | the newcomer's question. No study |
 
-Not built: drawing lifetimes, a minimap, bundled arrows, moving dashes, layers for the whole map, when a Mutex lets go,
-marks for async and macros (the project we tried it on has none).
+Not built: drawing lifetimes, a minimap, bundled arrows, moving dashes, layers for the whole map, when a Mutex lets go
+(rust-analyzer has a hint for it, but it's wrong when somebody lets go early), marks for async and macros (now in 15).
+
+---
+
+## The third round: hard questions
+
+A program, not a person, answered 24 questions about ripgrep and tokio, once with Strata and once with plain search. More in 11a and 11b.
+
+| | Plain search better | Strata better | Draw |
+|---|---|---|---|
+| ripgrep | 6 | 3 | 3 |
+| tokio | 7 | 3 | 2 |
+
+The count is too kind to plain search: a program reads 200 lines at once and never gets lost. Still, it showed where Strata stops:
+at closures, macros, `.await` and functions kept in a member. And it found eleven things Strata said that weren't true. Those are repaired now, see part 2 of 15.
+
+What this changes on this page:
+- "Links come from rust-analyzer" is right, but Strata sometimes *reads them wrongly*: it takes the name of a function for a call.
+- "In a Mutex the honest word is *may change*": Strata doesn't always say it. Its list of such methods is too short.
+- One setting makes tokio open in 11 s instead of 28. **Measured**, not built.
 
 ---
 
