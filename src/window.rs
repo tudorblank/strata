@@ -12,6 +12,7 @@ use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 use crate::app::{Cursor, Held, Press, Wish};
 use crate::changes;
+use crate::compiler;
 use crate::desk::{Button, Desk};
 use crate::fonts::{Font, Fonts};
 use crate::gpu::Screen;
@@ -87,6 +88,7 @@ impl Shell {
             match wish {
                 Wish::Open { file, line } => if let Err(why) = reader::open_editor(self.editor.as_deref(), &root, &file, line) && let Some(app) = self.desk.app() { app.say(why, true); },
                 Wish::Copy(text) => if let Some(clipboard) = self.clipboard() { let _ = clipboard.set_text(text); },
+                Wish::Explain(code) => { let news = self.news.clone(); thread::spawn(move || { let text = compiler::explain(&root, &code); let _ = news.send_event(Event::Of(id, News::Explained(code, text))); }); }
                 Wish::Past => { let news = self.news.clone(); thread::spawn(move || { let _ = news.send_event(Event::Of(id, News::Past(changes::past(&root)))); }); }
                 Wish::Paste => if let Some(text) = self.clipboard().and_then(|c| c.get_text().ok()) && let Some(app) = self.desk.app() { app.typed(&text); },
                 Wish::Whole => self.whole(),
@@ -131,7 +133,7 @@ impl Shell {
             Key::Named(name) => match name {
                 NamedKey::Escape => Press::Escape, NamedKey::Enter => Press::Enter, NamedKey::Backspace => Press::Backspace, NamedKey::Delete => Press::Delete,
                 NamedKey::ArrowLeft => Press::Left, NamedKey::ArrowRight => Press::Right, NamedKey::ArrowUp => Press::Up, NamedKey::ArrowDown => Press::Down,
-                NamedKey::Home => Press::Home, NamedKey::End => Press::End, NamedKey::PageUp => Press::PageUp, NamedKey::PageDown => Press::PageDown, NamedKey::F11 => Press::F11, NamedKey::F5 => Press::F5, NamedKey::Tab => Press::Tab, NamedKey::Space => Press::Char(' '),
+                NamedKey::Home => Press::Home, NamedKey::End => Press::End, NamedKey::PageUp => Press::PageUp, NamedKey::PageDown => Press::PageDown, NamedKey::F8 => Press::F8, NamedKey::F11 => Press::F11, NamedKey::F5 => Press::F5, NamedKey::Tab => Press::Tab, NamedKey::Space => Press::Char(' '),
                 _ => return,
             },
             Key::Character(c) => match c.chars().next() { Some(c) => Press::Char(c.to_lowercase().next().unwrap_or(c)), None => return },

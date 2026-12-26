@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::changes::{self, Changes, Past, Since, Texts};
 use crate::compare;
+use crate::compiler::Compiler;
 use crate::data::{Choices, Map};
 use crate::files::SETUP;
 use crate::links::Reader;
@@ -17,6 +18,7 @@ use crate::looked::Looked;
 use crate::map;
 use crate::notes::Notes;
 use crate::places;
+use crate::problems::Checked;
 use crate::shelf::Shelf;
 use crate::world::World;
 
@@ -45,6 +47,9 @@ pub enum News {
     Changed(bool), // you don't look at it, and the files aren't what we read anymore. Or they are again
     Story((String, usize, usize), Vec<(u64, String)>),
     Past(Vec<Past>),
+    Checking, // the compiler looks at it
+    Checked(Box<Checked>),
+    Explained(String, String), // an error, and the compiler's page about it
 }
 
 // what the window wants from it
@@ -116,12 +121,19 @@ pub fn watch(mut project: Project, orders: &Receiver<Order>, tell: impl Fn(News)
     let mut seen = Seen::of(&project.root); // the files, as they were just before we read them
     let (mut front, mut since, mut behind) = (true, Instant::now(), false);
     let mut next = Some(Order::Read);
+    // The compiler works next to all this, and nothing here waits for it
+    let (mut compiler, mut unchecked) = (Compiler::new(project.reader.careful()), true);
     loop {
+        if unchecked && front && let Some((map, _)) = &project.last {
+            unchecked = false;
+            compiler.start(&map.name, &project.root, project.reader.lock(), tell.clone());
+        }
         let answer = match next.take() {
             // from the beginning, as if you had just opened it
             Some(Order::Read) => {
                 project.forget();
-                (seen, behind) = (Seen::of(&project.root), false);
+                compiler.stop();
+                (seen, behind, unchecked) = (Seen::of(&project.root), false, true);
                 let words = if seen.files > MANY { format!("Reading {} files. This can take minutes. One part of the project is faster", seen.files) } else { "Reading the code…".into() };
                 if !tell(News::Reading(words)) { return }
                 read(&mut project, "read")
@@ -130,7 +142,7 @@ pub fn watch(mut project: Project, orders: &Receiver<Order>, tell: impl Fn(News)
                 (front, since) = (yes, Instant::now());
                 if !front || !behind { continue }
                 seen.wait(&project.root);
-                (seen, behind) = (Seen::of(&project.root), false);
+                (seen, behind, unchecked) = (Seen::of(&project.root), false, true);
                 if !tell(News::Updating) { return }
                 read(&mut project, "updated")
             }
@@ -180,6 +192,8 @@ pub fn watch(mut project: Project, orders: &Receiver<Order>, tell: impl Fn(News)
                             if !code && !commit { continue }
                             if !code { match project.compare() { Ok(world) => News::Compared(Box::new(world)), Err(_) => continue } } else {
                                 if !tell(News::Updating) { return }
+                                compiler.stop(); // it's looking at the old code
+                                unchecked = true;
                                 read(&mut project, "updated")
                             }
                         }

@@ -28,12 +28,15 @@ You change the code anywhere, and the map follows. No "click to resync".
 - **Done when:** a change inside a function is on the map within a second, also in a big project, and the map that was updated is *exactly* the map you'd get by reading everything again.
 - **Measured:** from saving to seeing it 0.3 s in mini-redis, 0.5 s in ripgrep, 1 s in tokio.
 
-### Step 2: problems on the map
+### Step 2: problems on the map (done)
 - Errors and warnings from the compiler, on the box and the line they're about, visible from far away.
 - Click one: *every* place it talks about lights up, with lines between them and the compiler's own words.
 - The first borrow drawing: borrowed here, trouble here, still needed here.
 - A Problems tab, and the compiler's long explanation folded in.
 - **Done when:** you understand an error about two files without opening either of them.
+- **How it went:** `cargo check` runs next to the map, 0.4 s after a save in mini-redis. 98 random mistakes in two projects: every mark was on exactly
+  the right letters. Four healthy projects: no false alarm. Benchmarks that need nightly Rust would have been two, so those are said in words.
+- **Left for later:** Clippy, and a button that does what the compiler suggests (that needs step 4, writing in files).
 
 ### Step 3: the `.strata` file
 - Notes live in the project, in a format git can merge. Where your boxes are stays personal, unless you share it.

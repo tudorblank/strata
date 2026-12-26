@@ -22,6 +22,9 @@ pollster = "1"     # waits for the graphics card
 rfd = "0.18"       # the system's own window to choose a folder
 png = { version = "0.18", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] } # stops cargo together with what it started
+
 [features]
 check = ["dep:png"] # drives the window without a screen, for the checks
 

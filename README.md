@@ -28,6 +28,9 @@ Then open a folder with a Rust project in it. If Strata can't read it, it says w
 at stays where it is. Is something half typed, so it can't be read? Then that one piece stays as it was, with a red edge, and
 the rest is new already. A project in another tab catches up when you go there. F5 reads all of it again from the beginning.
 
+**It also says what's wrong.** The compiler looks at the code each time you save, and what it says is on the map. See
+[What's wrong](#whats-wrong).
+
 You need `cargo`, and rust-analyzer: either installed, or as `bin/rust-analyzer` in this folder. With git you also see
 what changed.
 
@@ -41,7 +44,7 @@ package next door, the Project page says which folder to open to see both.
 Nothing leaves your computer, and Strata never changes your code.
 
 **Reading a project runs parts of it:** its build.rs and its macros, like `cargo build` or opening it in an editor does.
-`--careful` leaves those out, but it isn't a cage: a project's cargo settings can still start programs. Don't open code
+`--careful` leaves those out, and the compiler with them, but it isn't a cage: a project's cargo settings can still start programs. Don't open code
 you really don't trust.
 
 ## How long it takes
@@ -56,6 +59,7 @@ you really don't trust.
 The first time takes longer, because the project's libraries have to be read too: tokio took 19 s. After that, a file you save
 is on the map in 0.3 s (mini-redis), 0.5 s (ripgrep) or 1 s (tokio). Did you change something others can use, like a function's
 name? Then Strata also checks every other file again, in the background. Until that's done it says "Catching up…".
+What the compiler says comes a moment later: 0.4 s after you save in mini-redis. The first time it takes as long as a first `cargo check`.
 Another Cargo.toml, build.rs or macro package means starting again, and that takes as long as opening it.
 
 rust-analyzer stays open for that, and needs as much memory as it does in your editor: often 1 to 3 GB for each project. In a
@@ -94,7 +98,7 @@ page has all of it, sorted by reason.
 
 **What the project says about itself** is at the top of a folder or a file: the whole text, with its titles. `/` finds words in it too.
 
-**The side bar** has pages: what you selected, Project, Changes, Notes and Help. On a page everything is in sections you can open
+**The side bar** has pages: what you selected, Project, Problems, Changes, Notes and Help. On a page everything is in sections you can open
 and close, and Strata remembers which ones you like open. What you need least often starts closed.
 
 **"Start here"** on the Project page has the beginning of the README, where the programs start, the examples, what a library gives to
@@ -135,6 +139,26 @@ Where you were, what you kept open, what you've read and which sections you like
 The Notes page says in which file it is. That's in Strata's own `memory/`, never in your project, so copy it if you want to keep it
 safe. It only fits a project at the same path. Don't open the same project in two Stratas at once: the last one that saves wins.
 
+## What's wrong
+
+Strata runs `cargo check` when you open a project and each time you save, and puts what it says on the map.
+
+- **Far away:** a red number on every closed box with errors in it. Only warnings? Then it's an orange ring. Click it to see them.
+- **Closer:** a red edge around the function, a wave below the code, and behind that line what's wrong. Rest on it for all of it.
+- **Click a problem, or press F8:** every place it's about lights up, with the compiler's own words next to it. A place that isn't on your
+  screen has a sign at the edge with its line of code, so you don't have to go and look. Click the sign to go there anyway.
+
+**When it's about borrowing,** you see it beside the code: ○ is where it's borrowed, ● is where it's still needed, and ✕ is what can't happen in
+between. A borrow ends where it's used the last time, not at a `}`. When the compiler uses words Strata doesn't know, there's no drawing, only its words.
+
+The Problems page has all of them. A problem has what the compiler suggests, exactly what it would say in a terminal, and its long page about that error.
+
+A mark is only on a line that's still exactly the same as when the compiler looked. You changed it? Then the mark is gone until the
+compiler has looked again, and the list says "changed since".
+
+It works in a folder of its own, with half of your processor, and stops when you save again. So your own `cargo build` never has to wait for it, but it
+does need disk space: 0.1 GB for mini-redis, 0.6 GB for tokio. It never goes online: is a library not on your computer yet, then it says so.
+
 ## What changed
 
 The Changes page has this. Yellow is what changed. You choose since when: the last commit, `main` (where your branch left it), any commit, branch or tag, or
@@ -172,6 +196,7 @@ Other layout or comments don't open it.
     Ctrl +, Ctrl -, Ctrl 0      everything bigger, smaller, or as it was
     F11                         the whole screen
     F5                          read all of it again
+    F8, Shift F8                the next problem, or the one before
     Ctrl O, Ctrl T              open a folder, or the start page
     Ctrl Tab, Ctrl 1 to 9       another tab
     Ctrl W                      close this one
@@ -209,6 +234,8 @@ that are handed over too. Those steps are dashed.
   old one under "gone" too. Small ones are just new and gone.
 - If an arrow between folders is new, when Strata wasn't open at that old commit. Then it only lists the arrows that are all in new lines.
 - What changed outside functions, types and constants, like a `use` line, or in Cargo.toml.
+- All mistakes at once. The compiler gives up on a package with mistakes, and on everything that uses it. Solve those, and there can be more.
+- What's wrong in code that's switched off here, or before you save.
 - That `use a::{b, c}` inside a function is the same in another order. That counts as a change.
 - "Where it can crash" only knows what's written: unwrap, expect, panic!, assert! and `a[i]`. Not what a library does.
 - "Held by" is about types, not about one value while it runs.
@@ -262,6 +289,8 @@ Reading a project:
     src/uses.rs           is a member read, changed or made there?
     src/holds.rs          does a member own what it has, share it or borrow it?
     src/fails.rs          where can a function crash or give up?
+    src/compiler.rs       runs the compiler, and stops it when you save again
+    src/problems.rs       what it says, and where that is on the map
     src/changes.rs        asks git which files are different, and which commits wrote a piece of code
     src/compare.rs        which piece was which before, and what kind of change is it?
     src/looked.rs         remembers how the project was when you last looked
@@ -276,6 +305,7 @@ Showing it:
     src/world.rs, graph.rs   who can lead to what
     src/layout.rs            decides where everything goes, and remembers it
     src/view.rs              draws the map: camera, boxes, arrows
+    src/marks.rs             draws what the compiler says
     src/code.rs              colors the code
     src/ask.rs, strip.rs     the questions, and the strip next to the map
     src/order.rs             in which order you read a change

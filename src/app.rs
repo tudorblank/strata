@@ -9,9 +9,11 @@ use crate::ask::{Ask, Data, Mode, Near};
 use crate::data::Place;
 use crate::doc::{dim, flow, key_cap, sections, write, Doc, Item};
 use crate::fonts::Font;
+use crate::intro::Part;
 use crate::layout::{check, Id, Memory, Own, Plan, What};
 use crate::paint::{color, rect, Painter, Rect};
 use crate::panel::{starts_open, Panel};
+use crate::problems::{Checked, Level};
 use crate::small::{draw_peek, draw_tour, Found, Peek, Pick, Pins, Search};
 use crate::sticky::{draw, tall, Note, Writing, FAR, LEAST, MOST_WIDE, WIDE};
 use crate::strip::Strip;
@@ -36,13 +38,14 @@ pub enum Wish {
     Since(Since),
     Looked(bool),
     Past, // which commits there are
+    Explain(String), // the compiler's page about an error
     Again, // read the project once more
     Paste,
     Whole, // the whole screen, or a window again
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Press { Char(char), Escape, Enter, Backspace, Delete, Left, Right, Up, Down, Home, End, PageUp, PageDown, Tab, F5, F11 }
+pub enum Press { Char(char), Escape, Enter, Backspace, Delete, Left, Right, Up, Down, Home, End, PageUp, PageDown, Tab, F5, F8, F11 }
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Held { pub ctrl: bool, pub shift: bool, pub alt: bool }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -102,6 +105,9 @@ pub struct App {
     updating: Option<f64>, // since when
     waiting: Option<Box<World>>, // it's newer, but you're in the middle of something
     pub trouble: Option<String>, // why it couldn't be read the last time
+    checked: Checked, // what the compiler said the last time
+    checking: Option<f64>, // it's looking again, since then
+    explained: HashMap<String, Option<Vec<Part>>>, // none: we asked
     stories: HashMap<Lines, Option<Story>>,
     telling: Option<Lines>, // whose commits are at the end of the panel
     peek: Option<(Peek, f64, f64)>,
@@ -137,7 +143,7 @@ impl App {
         view.read = kept.read.iter().copied().collect();
         Self {
             view, ready: false, mode: None, doc: Doc::default(), strip: Strip::default(), search: Search::default(), pins: Pins::new(kept.pins.clone()), walk: None, home: None,
-            history: Vec::new(), ahead: Vec::new(), tests: false, kept, file, dirty: None, saved, pending: back, back, state: ("Reading the code…".into(), false), reading: true, changed: false, updating: None, waiting: None, trouble: None, stories: HashMap::new(), telling: None, peek: None, due: None, zones: Zones::default(),
+            history: Vec::new(), ahead: Vec::new(), tests: false, kept, file, dirty: None, saved, pending: back, back, state: ("Reading the code…".into(), false), reading: true, changed: false, updating: None, waiting: None, trouble: None, checked: Checked::default(), checking: None, explained: HashMap::new(), stories: HashMap::new(), telling: None, peek: None, due: None, zones: Zones::default(),
             mouse: None, down: None, wishes: Vec::new(), w: 1000.0, h: 700.0, now: 0.0, last: None, page: None, caret: Rect::default(),
             leaf: Leaf::Here, moving: false, held: Held::default(), writing: None, clicked: None, placed: HashMap::new(), hang: None, steps: Vec::new(), undone: Vec::new(), until: None,
         }
@@ -167,6 +173,9 @@ impl App {
             News::Updating => { self.updating.get_or_insert(self.now); }
             News::Sure => self.updating = None,
             News::Problem(why) => { (self.reading, self.changed, self.updating, self.trouble) = (false, false, None, Some(why)); if !self.ready { self.say(String::new(), false); } }
+            News::Checking => { self.checking.get_or_insert(self.now); if self.ready { self.light(); } }
+            News::Checked(found) => self.checked(*found),
+            News::Explained(code, text) => { self.explained.insert(code, Some(crate::intro::read(&text))); if self.ready { self.light(); } }
             News::Changed(yes) => self.changed = yes,
             // same code, compared with something else. You asked for that
             News::Compared(world) => { if !self.reading { self.say(String::new(), false); } self.waiting = Some(world); self.catch_up(); }
@@ -180,6 +189,39 @@ impl App {
                 if std::mem::take(&mut self.back) { self.say_short("What you didn’t save the last time is still here"); self.until = Some(self.now + 7000.0); }
             }
         }
+    }
+
+    // The compiler is done. The one you're looking at can be gone now: that's good news
+    fn checked(&mut self, found: Checked) {
+        self.checking = None;
+        self.checked = found;
+        if !self.ready { return }
+        let was = self.mode.as_ref().filter(|m| m.ask == Ask::Problem).map(|m| m.text.clone());
+        self.view.set_problems(&self.checked);
+        if self.view.hover.problem.is_some() || self.view.hover.badge.is_some() { self.view.hover = Hit::default(); self.hide(); }
+        self.light();
+        if was.is_some() && self.mode.is_none() && self.checked.ran { self.say_short("The compiler doesn’t say that anymore"); }
+    }
+    #[cfg(feature = "check")]
+    pub fn checking(&self) -> bool { self.checking.is_some() }
+    #[cfg(feature = "check")]
+    pub fn heard(&self) -> bool { self.checked != Checked::default() }
+    #[cfg(feature = "check")]
+    pub fn say_problems(&self) -> String {
+        let mut out = format!("ran: {}. {}{} left out\n", self.checked.ran, self.checked.trouble, self.checked.left.len());
+        for found in &self.view.problems {
+            out += &format!("{:?} {} {}\n", found.problem.level, found.problem.code.as_deref().unwrap_or("-"), found.problem.what);
+            for (spot, at) in found.problem.spots.iter().zip(&found.at) {
+                let place = match *at {
+                    crate::problems::At::Line { tile, line, from, to } => format!("{} «{}»", self.view.world.map.full(tile), self.view.world.map.tiles[tile].code[line].chars().skip(from).take(to - from).collect::<String>()),
+                    other => format!("{other:?}"),
+                };
+                out += &format!("    {}:{} {:?} {place}: {}\n", spot.file, spot.line, spot.moment, spot.words);
+                let part = |text: &str, from: usize, to: usize| text.chars().skip(from).take(to - from).collect::<String>().trim_end().to_string();
+                if let crate::problems::At::Line { tile, line, from, to } = *at && part(&spot.text, spot.from, spot.to) != part(&self.view.world.map.tiles[tile].code[line], from, to) { out += "    NOT THE SAME LETTERS\n"; }
+            }
+        }
+        out
     }
 
     // The newest map, but not while you drag something or fly somewhere. It can wait for that
@@ -219,7 +261,7 @@ impl App {
     }
     fn sees_all(&self) -> bool { self.view.selected.is_none() && (self.view.camera.zoom / self.view.fit - 1.0).abs() < 0.01 }
 
-    fn panel<'a>(&'a self, pinned: &'a dyn Fn(usize) -> bool) -> Panel<'a> { Panel { page: self.page, leaf: self.leaf(), notes: &self.kept.notes, pending: self.pending, file: self.file.as_ref().map_or(String::new(), |f| f.display().to_string()), ..Panel::new(&self.view, self.tests, pinned) } }
+    pub fn panel<'a>(&'a self, pinned: &'a dyn Fn(usize) -> bool) -> Panel<'a> { Panel { page: self.page, leaf: self.leaf(), checked: &self.checked, checking: self.checking.is_some(), explained: &self.explained, notes: &self.kept.notes, pending: self.pending, file: self.file.as_ref().map_or(String::new(), |f| f.display().to_string()), places: Vec::new(), view: &self.view, tests: self.tests, pinned } }
 
     // the page you see. Nothing selected, and nothing asked? Then it's about the project
     fn leaf(&self) -> Leaf { if self.leaf == Leaf::Here && self.view.selected.is_none() && self.mode.is_none() { Leaf::Project } else { self.leaf } }
@@ -243,6 +285,7 @@ impl App {
     fn light(&mut self) {
         let view = &mut self.view;
         view.find_unread();
+        view.about = None;
         view.lit.clear(); view.lines.clear(); view.found.clear(); view.trail.clear(); view.spread.clear();
         (view.chosen_arrow, view.pairs, view.quiet) = (None, None, self.mode.is_some());
         let mut near = None;
@@ -282,6 +325,10 @@ impl App {
     // which commits wrote the selected thing. Git needs a moment
     fn tell(&mut self) {
         self.telling = None;
+        if let Some(code) = self.view.about.and_then(|n| self.view.problems[n].problem.explained()).map(String::from) && !self.explained.contains_key(&code) {
+            self.explained.insert(code.clone(), None);
+            self.wishes.push(Wish::Explain(code));
+        }
         if self.mode.is_some() || self.leaf() != Leaf::Here { return }
         let view = &self.view;
         let Some(id) = view.selected else { return };
@@ -377,11 +424,21 @@ impl App {
         self.hide();
         if self.mode.is_none() { self.home = Some(self.view.camera); }
         self.leaf = Leaf::Here;
+        if next.ask == Ask::Problem && !self.tests && self.view.problem(&next.text).is_some_and(|n| self.view.hidden(n)) { self.switch_tests(); }
         self.mode = Some(next);
         self.light();
-        let to = match self.mode.as_ref().map(|m| m.ask) { None | Some(Ask::Arrow) => return, Some(Ask::Both) => Some(self.view.aim(None)), _ => self.view.aim_lit() };
+        let to = match self.mode.as_ref().map(|m| m.ask) { None | Some(Ask::Arrow) => return, Some(Ask::Both) => Some(self.view.aim(None)), Some(Ask::Problem) => self.view.aim_problem(), _ => self.view.aim_lit() };
         if let Some(to) = to { self.view.fly(to, self.now); }
     }
+
+    // from the one you're looking at, or from the first one
+    fn next_problem(&mut self, on: bool) {
+        let many = self.view.problems.len();
+        if many == 0 { return self.say_short(if self.checking.is_some() { "The compiler is still looking" } else if self.checked.ran { "The compiler has nothing to say" } else { "The compiler didn’t look at this code" }) }
+        let next = match self.view.about { Some(now) => (now + if on { 1 } else { many - 1 }) % many, None => if on { 0 } else { many - 1 } };
+        self.look_at(next);
+    }
+    fn look_at(&mut self, problem: usize) { let text = self.view.problems[problem].problem.key.clone(); self.set_mode(Some(Mode { text, ..Mode::new(Ask::Problem) })); }
 
     fn travel(&mut self, back: bool) {
         let Some(to) = (if back { self.history.pop() } else { self.ahead.pop() }) else { return };
@@ -478,6 +535,7 @@ impl App {
             Act::Looked(yes) => { self.say("Comparing…".into(), false); self.wishes.push(Wish::Looked(yes)); }
             Act::Read(tile) => self.read(tile),
             Act::Page(page, part) => self.read_page(page, part),
+            Act::Problem(on) => self.next_problem(on),
             Act::Leaf(leaf) => { self.leaf = leaf; self.page = None; self.light(); }
             Act::Moving => self.moving = !self.moving,
             Act::LetGo(id) => {
@@ -785,6 +843,7 @@ impl App {
         }
         self.view.stop();
         self.view.show(world, Rc::new(plan));
+        self.view.set_problems(&self.checked);
         self.ready = true;
         self.keep();
         self.last = None;
@@ -928,7 +987,11 @@ impl App {
             self.hide();
             let link = self.view.link(&hit).copied();
             self.mark(link.map(|l| (l.to, l.member)).or_else(|| hit.member.and_then(|m| self.view.what(m))));
-            if let Some(l) = link { self.due = Some((self.now + 220.0, Peek::Code { tile: l.to, line: l.target }, x, y)); }
+            if let Some(problem) = hit.problem.or_else(|| self.view.badges.iter().find(|b| Some(b.id) == hit.badge).and_then(|b| b.one)) {
+                let words = self.view.problems[problem].problem.short().replace('`', "");
+                self.due = Some((self.now + 220.0, Peek::Words(words), x, y));
+            }
+            else if let Some(l) = link { self.due = Some((self.now + 220.0, Peek::Code { tile: l.to, line: l.target }, x, y)); }
             else if let Some(tile) = hit.chip.and_then(|c| c.0).filter(|&id| self.view.plan.is_tile(id)).map(|id| self.view.plan.boxes[id].tile) { self.due = Some((self.now + 220.0, Peek::Code { tile, line: 0 }, x, y)); }
             else if let (Some(removed), Some(id)) = (hit.removed, hit.at) { self.peek = Some((Peek::Gone { tile: self.view.plan.boxes[id].tile, removed }, x, y)); }
             return true;
@@ -999,6 +1062,11 @@ impl App {
 
     fn click_map(&mut self, x: f64, y: f64) {
         let hit = self.view.hit(x, y);
+        if let Some(sign) = hit.sign { if let Some(to) = self.view.aim_sign(sign) { self.remember(); self.view.fly(to, self.now); } return }
+        if let Some(id) = hit.badge {
+            // the only one in there? Then that's what you mean. Or else the box, with all of them on the right
+            return match self.view.badges.iter().find(|b| b.id == id).and_then(|b| b.one) { Some(one) => self.look_at(one), None => self.select(Some(id), None) }
+        }
         if let Some((to, _)) = hit.chip { if to.is_some() { self.go_box(to); } return }
         if let Some(l) = self.view.link(&hit).copied() { return self.go(l.to, Some(l.target), l.member) }
         if let Some((from, to)) = hit.arrow {
@@ -1040,6 +1108,7 @@ impl App {
     pub fn key(&mut self, key: Press, held: Held) {
         if key == Press::F11 { self.wishes.push(Wish::Whole); return }
         if key == Press::F5 { return self.act(Act::Again) }
+        if key == Press::F8 && self.ready && !self.search.open && self.writing.is_none() { return self.next_problem(!held.shift) }
         if self.search.open { return self.key_in_search(key, held) }
         if self.writing.is_some() { return self.key_in_note(key, held) }
         if held.ctrl && self.ready { match key { Press::Char('z') => return self.undo(!held.shift), Press::Char('y') => return self.undo(false), Press::Char('s') => return self.act(Act::Save), _ => {} } }
@@ -1195,13 +1264,17 @@ impl App {
         p.fill(bar, 0.0, color(0x101010));
         p.fill(rect(bar.x, bar.bottom() - 1.0, bar.w, 1.0), 0.0, EDGE);
         let (now, changed) = (self.leaf(), self.view.changed().len());
-        let here = if self.mode.is_some() { "Answer" } else { match self.view.selected.map(|id| self.view.plan.boxes[id].what) {
+        let errors = self.checked.list.iter().filter(|p| p.level == Level::Error).count();
+        let here = if self.view.about.is_some() { "Problem" } else if self.mode.is_some() { "Answer" } else { match self.view.selected.map(|id| self.view.plan.boxes[id].what) {
             None => "", Some(What::Folder) => "Folder", Some(What::File) => "File", Some(What::Member) => "Member", Some(What::Tile) if self.view.start_of(self.view.selected.unwrap_or(0)).is_some() => "Function", Some(What::Tile) if self.is_type() => "Type", Some(What::Tile) => "Code", Some(_) => "Type",
         } };
         let numbered = |name: &str, n: usize| if n > 0 { format!("{name} {n}") } else { name.into() };
-        let all = [(Leaf::Here, here.to_string()), (Leaf::Project, "Project".into()), (Leaf::Changes, numbered("Changes", changed)), (Leaf::Notes, numbered("Notes", self.kept.notes.len())), (Leaf::Help, "Help".into())];
+        let all = [(Leaf::Here, here.to_string()), (Leaf::Project, "Project".into()), (Leaf::Problems, numbered("Problems", errors)), (Leaf::Changes, numbered("Changes", changed)), (Leaf::Notes, numbered("Notes", self.kept.notes.len())), (Leaf::Help, "Help".into())];
         let long: Vec<f64> = all.iter().map(|(_, name)| if name.is_empty() { 0.0 } else { p.wide(Font::UiMedium, 12.5, name) }).collect();
         let many = long.iter().filter(|w| **w > 0.0).count() as f64;
+        // many of them, with long numbers: a bit smaller
+        let part = ((bar.w - 16.0 - many * 5.0) / long.iter().sum::<f64>().max(1.0)).min(1.0);
+        let long: Vec<f64> = long.into_iter().map(|w| w * part).collect();
         let gap = ((bar.w - 16.0 - long.iter().sum::<f64>()) / many.max(1.0)).clamp(4.0, 22.0);
         let mut x = bar.x + 8.0;
         for ((leaf, name), wide) in all.into_iter().zip(long) {
@@ -1210,7 +1283,7 @@ impl App {
             let hot = zones.add(p, r, Act::Leaf(leaf), Point::None, "");
             let on = leaf == now;
             if on { p.fill(rect(r.x + gap / 2.0 - 3.0, r.bottom() - 3.0, wide + 6.0, 3.0), 1.5, ACCENT); }
-            p.text(x + gap / 2.0, bar.y + bar.h / 2.0, Font::UiMedium, 12.5, if on { crate::ui::BRIGHT } else if hot { TEXT } else { DIM }, &name);
+            p.text(x + gap / 2.0, bar.y + bar.h / 2.0, Font::UiMedium, 12.5 * part, if on { crate::ui::BRIGHT } else if leaf == Leaf::Problems && errors > 0 { GONE } else if hot { TEXT } else { DIM }, &name);
             x += wide + gap;
         }
     }

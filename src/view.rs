@@ -9,6 +9,7 @@ use crate::fonts::Font;
 use crate::layout::{letters, Id, Plan, Section, What, FONT, LINE, PAD, TOP};
 use crate::paint::{color, curve, on_curve, rect, Color, Painter, Point, Rect, Side};
 use crate::ui::ACCENT;
+use crate::marks::{Badge, Found, Mark};
 use crate::world::World;
 
 pub const COLORS: [Color; 9] = [color(0xA9A9A9), color(0xC586A8), color(0xC9B27C), color(0x8A8A8A), color(0x8CB4F5), color(0x7ACEB0), color(0xEE94C2), color(0xC5D86D), color(0xF09A6C)];
@@ -117,6 +118,9 @@ pub struct Hit {
     pub removed: Option<usize>,
     pub arrow: Option<(End, End)>,
     pub chip: Option<(Option<Id>, bool)>,
+    pub badge: Option<Id>, // how many problems there are in that box
+    pub sign: Option<usize>,
+    pub problem: Option<usize>, // what the compiler says here
 }
 
 struct Flight { from: Camera, to: Camera, start: f64, time: f64, way: Way }
@@ -142,6 +146,11 @@ pub struct View {
     pub chosen_arrow: Option<(End, End)>,
     pub pairs: Option<Vec<usize>>, // folders that use each other: only their arrows
     pub quiet: bool, // we asked something: the rest steps back
+    pub problems: Vec<Found>, // what the compiler says, see marks.rs
+    pub marked: HashMap<usize, Vec<Mark>>, // tile -> where in it
+    pub badges: Vec<Badge>,
+    pub signs: Vec<(Rect, Id, usize)>, // where they are, and which line they're about
+    pub about: Option<usize>, // the one you asked about
     pub below: f64, // how much of the bottom is covered
     pub read: HashSet<u64>, // the changes you've read: the marks of that code
     pub unread: HashSet<Id>, // boxes with a change in them that you haven't
@@ -199,7 +208,7 @@ impl View {
         Self {
             read: HashSet::new(), unread: HashSet::new(),
             world: Rc::new(World::nothing()), plan: Rc::new(Plan::default()), w: 100.0, h: 100.0, char_width, camera: Camera { x: 0.0, y: 0.0, zoom: 1.0 }, selected: None, target: None, hover: Hit::default(),
-            marks: None, uses: Vec::new(), found: HashMap::new(), lit: IndexMap::new(), spread: HashMap::new(), lines: Vec::new(), trail: Vec::new(), chosen_arrow: None, pairs: None, quiet: false, below: 0.0,
+            marks: None, uses: Vec::new(), found: HashMap::new(), lit: IndexMap::new(), spread: HashMap::new(), lines: Vec::new(), trail: Vec::new(), chosen_arrow: None, pairs: None, quiet: false, problems: Vec::new(), marked: HashMap::new(), badges: Vec::new(), signs: Vec::new(), about: None, below: 0.0,
             moving: None, grab: None, was: None, eased: 1.0, lift: 0, around: Vec::new(), drawn: Vec::new(), on: On::All, ranks: Vec::new(), inside: HashMap::new(), chips: Vec::new(), fit: 1.0, levels: Vec::new(), links: None, open: Vec::new(), seen: Vec::new(), told: HashSet::new(), frame: 1, last: 0.0, flight: None,
         }
     }
@@ -215,6 +224,8 @@ impl View {
         (self.hover, self.marks, self.selected, self.chosen_arrow, self.pairs) = (Hit::default(), None, None, None, None);
         (self.moving, self.grab, self.was, self.eased) = (None, None, None, 1.0);
         self.around.clear();
+        // whoever shows another map places them again
+        self.problems.clear(); self.marked.clear(); self.badges.clear(); self.signs.clear(); self.about = None;
         self.drawn.clear(); self.chips.clear(); self.lines.clear(); self.trail.clear(); self.lit.clear(); self.spread.clear(); self.found.clear(); self.told.clear();
         self.fit = self.fit_zoom();
         self.links = None;
@@ -284,7 +295,7 @@ impl View {
         let best = |at: f64, all: &mut dyn Iterator<Item = f64>| all.filter(|t| (t - at).abs() < near).min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs())).unwrap_or(at);
         (best(x, &mut others().flat_map(|o| [o.x, o.x + o.w - b.w, o.x + o.w + gap, o.x - b.w - gap])), best(y, &mut others().flat_map(|o| [o.y, o.y + o.h + gap, o.y - b.h - gap])))
     }
-    fn rect_of(&self, end: End) -> Rect {
+    pub fn rect_of(&self, end: End) -> Rect {
         match end {
             End::Box(id) => self.rect(id),
             End::Line(tile, line) => { let (b, r) = (&self.plan.boxes[tile], self.place(tile)); self.on_screen(r.x, r.y + self.plan.y_of(tile, line as f64) - b.y, r.w, LINE * b.k) }
@@ -333,12 +344,15 @@ impl View {
     }
 
     // how big the code in it is on screen: 1 is 100%
-    fn scale(&self, id: Id) -> f64 { self.camera.zoom * self.plan.boxes[id].k }
+    pub fn scale(&self, id: Id) -> f64 { self.camera.zoom * self.plan.boxes[id].k }
 
     // is it big enough on screen to show what's inside?
     fn roomy(&self, id: Id) -> bool {
         // open already? Then it closes a bit later than it opened, so it never flickers
         let zoom = self.camera.zoom * if self.open[id].is_some_and(|o| o > 0.5) { 1.18 } else { 1.0 };
+        self.opens(id, zoom)
+    }
+    fn opens(&self, id: Id, zoom: f64) -> bool {
         let b = &self.plan.boxes[id];
         match b.what {
             What::Folder => zoom / self.fit > 1.5,
@@ -346,6 +360,9 @@ impl View {
             _ => b.opens.is_none_or(|opens| zoom > opens),
         }
     }
+
+    // would you see its code from there
+    pub fn readable_at(&self, id: Id, zoom: f64) -> bool { self.plan.up(id).all(|up| self.opens(up, zoom)) }
 
     // 0: closed, only a name. 1: open, you see what's inside. In between only while it switches
     pub fn openness(&self, id: Id) -> f64 { self.open[id].unwrap_or_else(|| if self.roomy(id) { 1.0 } else { 0.0 }) }
@@ -365,6 +382,8 @@ impl View {
 
     // the deepest thing under the mouse, and the name in the code if there is one
     pub fn hit(&self, x: f64, y: f64) -> Hit {
+        if let Some(sign) = self.signs.iter().position(|s| s.0.has(x, y)) { return Hit { sign: Some(sign), ..Default::default() } }
+        if let Some(badge) = self.badges.iter().rev().find(|b| b.place.has(x, y)) { return Hit { badge: Some(badge.id), ..Default::default() } }
         if let Some(chip) = self.chips.iter().find(|c| c.place.has(x, y)) { return Hit { chip: Some((chip.to, chip.out)), ..Default::default() } }
         let plan = &*self.plan;
         let (mx, my) = self.to_map(x, y);
@@ -380,6 +399,7 @@ impl View {
             let (line, column) = ((((my - b.y) / b.k - TOP) / LINE).floor(), ((mx - b.x) / b.k - PAD) / self.char_width);
             if line >= 0.0 {
                 let line = line as usize;
+                if line < tile.code.len() { hit.problem = self.mistake_at(b.tile, line, column); }
                 if column < 0.0 { hit.removed = tile.removed.iter().position(|r| r.0.min(tile.code.len() - 1) == line); }
                 hit.link = tile.links.iter().position(|l| l.line == line && column >= l.start as f64 && column < l.end as f64).filter(|&l| plan.tiles[tile.links[l].to].is_some());
             }
@@ -548,7 +568,9 @@ impl View {
         self.on = On::All;
         self.draw_arrows(p);
         p.layer = NAMES;
+        self.draw_badges(p);
         self.draw_chips(p);
+        self.draw_signs(p);
         self.name_hovered(p);
         more
     }
@@ -766,7 +788,7 @@ impl View {
         // it steps back, but the arrows behind it shouldn't come through
         if alpha < whole && let Some(up) = b.parent { p.fill(r, round, color(self.fill_of(up).0).part(whole * 0.75)); }
         p.fill(r, round, color(CODE.0).part(alpha));
-        let edge = if chosen { Some(WHITE) } else if let Some((_, side)) = lit { Some(side) } else if tile.late { Some(GONE) } else if b.fresh { Some(if self.unread.contains(&id) { FRESH } else { FRESH.part(0.35) }) } else if self.grab == Some(id) { Some(ACCENT) } else if over { Some(WHITE.part(0.85)) } else if self.beside(id) { Some(BESIDE) } else if r.h > 5.0 { Some(color(CODE.1)) } else { None };
+        let edge = if chosen { Some(WHITE) } else if let Some((_, side)) = lit { Some(side) } else if tile.late || self.wrong(b.tile) { Some(GONE) } else if b.fresh { Some(if self.unread.contains(&id) { FRESH } else { FRESH.part(0.35) }) } else if self.grab == Some(id) { Some(ACCENT) } else if over { Some(WHITE.part(0.85)) } else if self.beside(id) { Some(BESIDE) } else if r.h > 5.0 { Some(color(CODE.1)) } else { None };
         if let Some(edge) = edge { p.border(r, round, if chosen { 2.5 } else if over || lit.is_some() || self.grab == Some(id) { 1.75 } else { 1.0 }, edge.part(alpha)); }
 
         if tile.off { alpha *= GRAY; }
@@ -810,7 +832,9 @@ impl View {
             let used = left + letters(&tile.code[*n]) as f64 * char + 20.0 * zoom;
             if used + p.wide(Font::Ui, size, why) < r.right() { p.squeezed(r.right() - 8.0 * zoom, y(*n) + line / 2.0, Side::Right, Font::Ui, size, r.w, WHITE.part(if tile.off { alpha } else { alpha * GRAY }), why); }
         }
+        let told = self.told_lines(b.tile);
         for (n, parts) in parts.iter().enumerate().take(last).skip(first) {
+            let alpha = if told.as_ref().is_some_and(|t| !t.contains(&n)) { alpha * 0.5 } else { alpha };
             let alpha = if tile.gray.iter().any(|g| g.0 <= n && n <= g.1) { alpha * GRAY } else { alpha };
             let middle = y(n) + line / 2.0;
             for part in parts {
@@ -824,6 +848,7 @@ impl View {
                 if part.link.is_some() && over && part.link == self.hover.link { p.fill(rect(x, middle + line * 0.36, letters(&part.text) as f64 * char, zoom.max(1.0)), 0.0, COLORS[part.color].part(alpha)); }
             }
         }
+        self.draw_mistakes(p, b.tile, tile, r, zoom, alpha, (first, last), &y);
     }
 
     // a member in the code: a row with how often it's used and a dot, where its arrows end
@@ -1031,6 +1056,8 @@ impl View {
         let plan = self.plan.clone();
         if !self.lines.is_empty() {
             let many = self.quiet && self.lines.len() > 14;
+            let bad = self.about.map(|n| crate::marks::ink(self.problems[n].problem.level));
+            let ink = |out: bool| bad.unwrap_or(if out { OUT } else { IN });
             let mut lines = if self.quiet { self.lines.clone() } else { self.leaving(p) };
             let mut leave = Vec::new();
             for chip in &self.chips {
@@ -1049,7 +1076,7 @@ impl View {
                 let spot = |end: End| match end { End::Box(id) => (plan.boxes[id].x.to_bits(), plan.boxes[id].y.to_bits()), End::Line(tile, line) => (plan.boxes[tile].x.to_bits(), plan.y_of(tile, line as f64).to_bits()) };
                 if a == b || !seen.insert((spot(a), spot(b))) { continue }
                 let (much, thick) = if many { (0.2, 1.25) } else { ((0.95 - line.step as f64 * 0.12).max(0.5), 1.75) };
-                self.arrow(p, (a, b), self.port(a), self.port(b), if line.out { OUT } else { IN }.part(much), thick, self.precise(a) || self.precise(b), line.dash);
+                self.arrow(p, (a, b), self.port(a), self.port(b), ink(line.out).part(much), thick, self.precise(a) || self.precise(b), line.dash);
             }
             for line in self.trail.clone() {
                 let (a, b) = (self.visible(line.from), self.visible(line.to));

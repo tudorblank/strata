@@ -37,14 +37,13 @@ pub struct RustAnalyzer {
 impl RustAnalyzer {
     pub fn start(root: &Path, work: &Path, lock: &Path, careful: bool, stop: Stop) -> Result<Self, String> {
         let program = program();
-        // Cargo writes Cargo.lock when it isn't there, or when you just wrote a new library in Cargo.toml. Not in your project: in a copy
         let copy = work.join("Cargo.lock");
         if std::fs::copy(lock, &copy).is_err() { let _ = std::fs::remove_file(&copy); }
-        let mut process = Command::new(&program)
+        let mut command = Command::new(&program);
+        places::own_target(&mut command, &work.join("target"), &copy); // never in the way of the project's own build
+        let mut process = command
             .current_dir(root)
             .env("PATH", places::path()) // it starts cargo itself
-            .env("CARGO_TARGET_DIR", work.join("target")) // never in the way of the project's own build
-            .env("CARGO_RESOLVER_LOCKFILE_PATH", &copy)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("can't start {}: {e}. Install rust-analyzer", program.display()))?;

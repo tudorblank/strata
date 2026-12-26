@@ -84,6 +84,8 @@ impl Reader {
 
     // rust-analyzer needs a lot of memory. What it said stays, so later only what's new has to be asked
     pub fn rest(&mut self) { self.it = None; }
+    pub fn lock(&self) -> &Path { &self.setup.lock }
+    pub fn careful(&self) -> bool { self.careful }
     pub fn forget(&mut self) { *self = Self::new(self.careful, self.stop.clone()); }
     pub fn sure(&self) -> bool { self.doubt.is_empty() }
 
@@ -329,7 +331,7 @@ fn same_name(code: &str, name: &str) -> bool {
     code.strip_prefix(name.as_str()).is_some_and(|rest| !name.is_empty() && !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
 }
 
-fn work_folder(root: &Path) -> Result<PathBuf, String> {
+pub fn work_folder(root: &Path) -> Result<PathBuf, String> {
     // two projects can have the same name
     let mut hash = DefaultHasher::new();
     root.hash(&mut hash);

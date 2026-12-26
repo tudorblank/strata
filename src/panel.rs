@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use indexmap::{IndexMap, IndexSet};
 
 use crate::changes::Since;
@@ -9,13 +11,14 @@ use crate::fonts::Font;
 use crate::graph::Step;
 use crate::intro::Part;
 use crate::layout::{Id, What};
+use crate::problems::{At, Checked, Level, Moment, Problem};
 use crate::sticky::Note;
 use crate::ui::{Act, Leaf, Point, BRIGHT, DIM, FAINT, TEXT};
 use crate::view::{View, COLORS, FRESH, GONE, IN};
 
 // the right side: what's selected, and everything one step away from it
 
-pub struct Panel<'a> { pub view: &'a View, pub tests: bool, pub pinned: &'a dyn Fn(usize) -> bool, pub places: Vec<(Id, Option<usize>)>, pub page: Option<(usize, usize)>, pub leaf: Leaf, pub notes: &'a [Note], pub pending: bool, pub file: String }
+pub struct Panel<'a> { pub view: &'a View, pub tests: bool, pub pinned: &'a dyn Fn(usize) -> bool, pub places: Vec<(Id, Option<usize>)>, pub page: Option<(usize, usize)>, pub leaf: Leaf, pub checked: &'a Checked, pub checking: bool, pub explained: &'a HashMap<String, Option<Vec<Part>>>, pub notes: &'a [Note], pub pending: bool, pub file: String }
 
 // how a type's functions are grouped, in this order
 const GROUPS: [(&str, &str); 6] = [("new", "Makes one"), ("&mut self", "Can change it"), ("inside", "Could change something inside, even with &self"), ("&self", "Only looks at it"), ("self", "Uses it up"), ("", "Without one")];
@@ -26,7 +29,7 @@ const SHORT: usize = 9; // that many you see at once
 type Keys = &'static [(&'static str, &'static str)];
 const KEYS: [(&str, Keys); 4] = [
     ("Looking around", &[("Wheel", "zoom"), ("Drag", "move the map"), ("Click", "select it"), ("Click it again", "go there"), ("Rest on a name", "peek at its code"), ("Click an arrow", "the lines behind it"), ("/", "search"), ("F", "the whole map"), ("T", "the tests too"), ("Esc", "let go"), ("Backspace", "back"), ("Shift Backspace", "forward")]),
-    ("About what you selected", &[("U", "what leads here"), ("D", "what it sets off"), ("W", "a way to something"), ("P", "keep it open"), ("E", "open in your editor"), ("C", "read your change"), ("R", "I’ve read this one")]),
+    ("About what you selected", &[("U", "what leads here"), ("D", "what it sets off"), ("W", "a way to something"), ("P", "keep it open"), ("E", "open in your editor"), ("C", "read your change"), ("R", "I’ve read this one"), ("F8", "the next problem"), ("Shift F8", "the one before")]),
     ("Make it yours", &[("N", "a note, at the mouse"), ("M", "move boxes, or stop"), ("Shift Drag", "move a box"), ("Ctrl Z", "undo that"), ("Ctrl Shift Z", "or not after all"), ("Ctrl S", "save your notes and boxes")]),
     ("Projects", &[("F5", "read all of it again"), ("Ctrl O", "open a folder"), ("Ctrl T", "a new tab"), ("Ctrl Tab", "the next tab"), ("Ctrl W", "close this one")]),
 ];
@@ -43,6 +46,14 @@ fn back() -> Item { Item::Wide { text: "Back to normal".into(), act: Act::Mode(N
 fn fold(words: impl Into<String>, small: String, inner: Items) -> Item { Item::Fold { row: Row::new(vec![plain(words)], small, Act::None), inner, open: 0 } }
 // what's between ` looks like code
 fn with_code(text: &str) -> Vec<Span> { text.split('`').enumerate().filter(|(_, s)| !s.is_empty()).map(|(i, s)| if i % 2 == 1 { span(s, Font::Code, 12.0, BRIGHT) } else { plain(s) }).collect() }
+// the marks of a borrow, the way they look on the map
+fn marked(words: &str, bad: crate::paint::Color) -> Vec<Span> {
+    words.split_inclusive(['○', '✕', '●']).flat_map(|part| {
+        let at = part.find(['○', '✕', '●']).unwrap_or(part.len());
+        let (before, mark) = part.split_at(at);
+        [plain(before), match mark { "✕" => span(mark, Font::Ui, 17.0, bad), _ => span(mark, Font::Ui, 13.0, BRIGHT) }]
+    }).filter(|s| !s.text.is_empty()).collect()
+}
 fn note(words: impl Into<String>) -> Item { text(vec![dim(words)]) }
 fn say(words: impl Into<String>) -> Item { text(vec![plain(words)]) }
 
@@ -57,10 +68,6 @@ fn long<T>(list: Vec<T>, most: usize, mut make: impl FnMut(T) -> Items) -> Items
     items
 }
 
-impl<'a> Panel<'a> {
-    pub fn new(view: &'a View, tests: bool, pinned: &'a dyn Fn(usize) -> bool) -> Self { Self { view, tests, pinned, places: Vec::new(), page: None, leaf: Leaf::Here, notes: &[], pending: false, file: String::new() } }
-}
-
 impl Panel<'_> {
     fn tile_of(&self, id: usize) -> &Tile { &self.view.world.map.tiles[id] }
     pub fn name(&self, id: Id) -> String {
@@ -73,6 +80,7 @@ impl Panel<'_> {
         match self.leaf {
             Leaf::Here => {}
             Leaf::Project => return self.intro(),
+            Leaf::Problems => return self.problems(),
             Leaf::Changes => return self.compared(),
             Leaf::Notes => return self.mine(),
             Leaf::Help => return Self::help(),
@@ -85,7 +93,7 @@ impl Panel<'_> {
             _ => self.area(id),
         };
         // what you did to it yourself
-        let mut own = Vec::new();
+        let mut own = self.wrong_in(id);
         let key = self.view.plan.key(id);
         let notes: Vec<usize> = (0..self.notes.len()).filter(|&n| self.notes[n].on.first().is_some_and(|k| k == key)).collect();
         if !notes.is_empty() { own.push(head("Your notes", Some(notes.len()), DIM)); own.extend(notes.into_iter().map(|n| self.my_note(n, false))); }
@@ -211,6 +219,7 @@ impl Panel<'_> {
                 }
                 items
             }
+            Data::Problem(number) => self.problem(*number),
             Data::Pairs(pairs) => {
                 let mut items = vec![title("Folders that use each other"), note("Neither can be understood, or used, without the other. Click one to see why."), back()];
                 for &(a, b) in pairs {
@@ -622,18 +631,120 @@ impl Panel<'_> {
         let all = page.parts.iter().map(Part::lines).sum::<usize>() <= SHORT + 6;
         for (n, part) in page.parts.iter().enumerate() {
             if n == 0 && came.is_none() && matches!(part, Part::Title(_)) { continue } // that's its name
-            let item = match part {
-                Part::Title(text) => Item::Text { spans: vec![span(text.replace('`', ""), Font::UiBold, 13.0, BRIGHT)], above: 16.0, note: false, tip: String::new() },
-                Part::Text(text) => Item::Text { spans: with_code(text), above: 8.0, note: false, tip: String::new() },
-                Part::Point(text) => Item::Text { spans: std::iter::once(dim("•  ")).chain(with_code(text)).collect(), above: 4.0, note: false, tip: String::new() },
-                Part::Code(lines) => Item::Code(lines.iter().map(|l| (TEXT, l.clone())).collect()),
-            };
+            let item = Self::part(part);
             if came == Some(n) { items.push(Item::Here); }
             if all || came.is_some() || shown == 0 || (rest.is_empty() && shown + part.lines() <= SHORT) { shown += part.lines(); items.push(item); titles = if matches!(part, Part::Title(_)) { titles + 1 } else { 0 }; } else { left += part.lines(); rest.push(item); }
         }
         // a title without its text says nothing
         while !rest.is_empty() && items.len() > 1 && titles > 0 { rest.splice(0..0, items.pop()); (left, titles) = (left + 1, titles - 1); }
         if !rest.is_empty() { items.push(Item::More(format!("About {left} more lines of {}", page.path.rsplit('/').next().unwrap_or(&page.path)), rest)); }
+        items
+    }
+
+    fn part(part: &Part) -> Item {
+        match part {
+            Part::Title(text) => Item::Text { spans: vec![span(text.replace('`', ""), Font::UiBold, 13.0, BRIGHT)], above: 16.0, note: false, tip: String::new() },
+            Part::Text(text) => Item::Text { spans: with_code(text), above: 8.0, note: false, tip: String::new() },
+            Part::Point(text) => Item::Text { spans: std::iter::once(dim("•  ")).chain(with_code(text)).collect(), above: 4.0, note: false, tip: String::new() },
+            Part::Code(lines) => Item::Code(lines.iter().map(|l| (TEXT, l.clone())).collect()),
+        }
+    }
+
+    // --- what the compiler says
+
+    fn problems(&self) -> Items {
+        let (checked, all) = (self.checked, &self.view.problems);
+        let mut items = vec![title("Problems")];
+        if !checked.trouble.is_empty() {
+            items.push(say("The compiler can’t look at this code. Cargo says:"));
+            items.push(text(vec![span(&checked.trouble, Font::Ui, 13.0, GONE)]));
+        } else if checked.ran && all.is_empty() { items.push(say("The compiler has nothing to say about this code.")); }
+        if self.checking { items.push(note(if checked.ran { "It’s looking again…" } else { "The compiler is looking at this code. The first time it also needs everything the code uses, and that can take minutes." })); }
+        for (level, name, color) in [(Level::Error, "Errors", GONE), (Level::Warning, "Warnings", crate::marks::WARN)] {
+            let list: Vec<usize> = (0..all.len()).filter(|&n| all[n].problem.level == level).collect();
+            if list.is_empty() { continue }
+            items.push(head(name, Some(list.len()), color));
+            let mut last = None;
+            items.extend(long(list, 60, |n| {
+                let file = all[n].problem.spots.first().map_or("", |s| s.file.as_str());
+                let new = last != Some(file);
+                last = Some(file);
+                let above = new.then(|| Item::Text { spans: vec![dim(if file.is_empty() { "no file" } else { file })], above: 10.0, note: false, tip: String::new() });
+                above.into_iter().chain([self.problem_row(n)]).collect()
+            }));
+        }
+        if !checked.left.is_empty() { items.push(head("Not looked at", None, DIM)); items.extend(checked.left.iter().map(note)); }
+        // it gives up on a package with mistakes, and on everything that uses it
+        if all.iter().any(|f| f.problem.level == Level::Error) { items.push(note("There can be more behind these: some code is only looked at when these are gone.")); }
+        if checked.ran { items.push(note("The compiler looks again each time you save. F8 goes to the next one.")); }
+        items
+    }
+
+    fn problem_row(&self, number: usize) -> Item {
+        let found = &self.view.problems[number];
+        let one = &found.problem;
+        // you changed that line, so maybe it's solved
+        let old = matches!(found.at.first(), Some(At::Changed(_)));
+        let words = with_code(&one.short()).into_iter().map(|s| if old { Span { ink: FAINT, ..s } } else { s }).collect();
+        let point = match found.at.first() { Some(&(At::Line { tile, .. } | At::Tile(tile))) if self.view.seen(tile) => Point::Tile(tile, None), _ => Point::None };
+        Item::Row(Row { lead: one.spots.first().map_or(String::new(), |s| s.line.to_string()), tip: one.short().replace('`', ""), point, ..Row::new(words, if old { "changed since" } else { "" }, Self::to_problem(one)) })
+    }
+    fn to_problem(one: &Problem) -> Act { Act::Mode(Some(Mode { text: one.key.clone(), ..Mode::new(Ask::Problem) })) }
+
+    // of the box you selected
+    fn wrong_in(&self, id: Id) -> Items {
+        let list = self.view.problems_in(id);
+        let Some(&first) = list.first() else { return Vec::new() };
+        let mut items = vec![head("What the compiler says", Some(list.len()), crate::marks::ink(self.view.problems[first].problem.level))];
+        items.extend(long(list, 8, |n| vec![self.problem_row(n)]));
+        items
+    }
+
+    // everything it's about, in the order you'd tell it
+    fn problem(&self, number: usize) -> Items {
+        let found = &self.view.problems[number];
+        let one = &found.problem;
+        let bad = crate::marks::ink(one.level);
+        let kind = if one.level == Level::Error { "Error" } else { "Warning" };
+        let mut items = vec![Item::Title(with_code(&one.what).into_iter().map(|s| Span { font: if s.font == Font::Code { Font::CodeBold } else { Font::UiBold }, size: 15.0, ink: BRIGHT, ..s }).collect(), Act::None),
+            text(vec![span(one.code.as_ref().map_or(kind.into(), |c| format!("{kind} {c}")), Font::Ui, 13.0, bad)]), back()];
+        if let Some(story) = one.story() { items.push(text(marked(story, bad))); }
+        if one.spots.iter().any(|s| !s.file.is_empty()) { items.push(head("What it’s about", None, DIM)); }
+        let mut last = None;
+        for row in one.in_rows() {
+            let n = row[0];
+            let (spot, at) = (&one.spots[n], found.at[n]);
+            match at {
+                At::Line { tile, line, .. } => {
+                    if last.replace(tile) != Some(tile) { items.push(self.row(tile, Some(self.view.world.map.place(tile)))); }
+                    items.extend(self.lines(tile, &[line], NO_MARKS, &row.iter().filter_map(|&n| match found.at[n] { At::Line { line, from, to, .. } => Some((line, from, to - from)), _ => None }).collect::<Vec<_>>()).into_iter().map(Item::Row));
+                }
+                _ => {
+                    last = None;
+                    let small = format!("{}:{}", spot.file, spot.line);
+                    items.push(Item::Row(match at { At::Tile(tile) => Row { small, ..self.tile_row(tile, None) }, _ => Row { tip: small.clone(), ..Row::new(vec![dim(&small)], if matches!(at, At::Changed(_)) { "changed since" } else { "" }, self.view.box_of(at).map_or(Act::None, |id| Act::Box(Some(id)))) } }));
+                    if !spot.text.trim().is_empty() { items.push(Item::Text { spans: vec![span(spot.text.trim(), Font::Code, 11.5, TEXT)], above: 0.0, note: false, tip: String::new() }); }
+                }
+            }
+            for spot in row.iter().map(|&n| &one.spots[n]) {
+                let words = if spot.words.is_empty() && spot.main { "here" } else { &spot.words };
+                if words.is_empty() { continue }
+                let mark = match spot.moment { Some(Moment::Start) => "○ ", Some(Moment::Trouble) => "✕ ", Some(Moment::Needed) => "● ", None => "" };
+                items.push(Item::Text { spans: marked(mark, bad).into_iter().chain(with_code(words).into_iter().map(|s| Span { ink: if spot.main { bad } else { DIM }, ..s })).collect(), above: 0.0, note: false, tip: String::new() });
+            }
+        }
+        if !one.hints.is_empty() {
+            items.push(head("What it adds", None, DIM));
+            for hint in &one.hints {
+                items.push(Item::Text { spans: with_code(&hint.words), above: 8.0, note: false, tip: String::new() });
+                if !hint.code.is_empty() { items.push(Item::Code(hint.code.iter().map(|l| (NEW, l.clone())).collect())); }
+            }
+        }
+        items.push(head("More", None, DIM));
+        if let Some(&At::Line { tile, line, .. }) = found.at.first() { items.push(self.place(tile, line)); }
+        items.push(fold("Exactly what the compiler says", String::new(), vec![Item::Code(one.all.lines().map(|l| (TEXT, l.to_string())).collect())]));
+        if let Some(code) = one.explained() && let Some(Some(parts)) = self.explained.get(code) && !parts.is_empty() { items.push(fold(format!("The long story of {code}"), String::new(), parts.iter().map(Self::part).collect())); }
+        if self.view.problems.len() > 1 { items.push(wide(format!("The next problem ({} of {})", number + 1, self.view.problems.len()), Act::Problem(true))); }
         items
     }
 

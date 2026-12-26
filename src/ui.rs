@@ -60,6 +60,7 @@ pub enum Act {
     Drag(Scroll),
     Page(usize, usize), // what the project says about itself, and which piece of that
     Again, // read the project once more
+    Problem(bool), // the next thing the compiler says, or the one before
     Leaf(Leaf), // another page of the side bar
     Moving, // drag boxes instead of the map, or not anymore
     LetGo(Id), // what you moved in here goes back
@@ -82,7 +83,7 @@ pub enum Act {
 
 // the pages of the side bar
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Leaf { #[default] Here, Project, Changes, Notes, Help }
+pub enum Leaf { #[default] Here, Project, Problems, Changes, Notes, Help }
 
 // what can be scrolled
 #[derive(Clone, Copy, PartialEq, Debug)]

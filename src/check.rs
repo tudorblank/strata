@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use crate::app::{App, Held, Press, Wish};
 use crate::ask::{Ask, Mode};
 use crate::changes::{self, Since};
+use crate::compiler;
 use crate::desk::{Button, Desk, BAR};
 use crate::doc::Item;
 use crate::fonts::{Font, Fonts};
@@ -16,8 +17,9 @@ use crate::links::Reader;
 use crate::looked::Looked;
 use crate::paint::Painter;
 use crate::panel::Panel;
+use crate::problems::{Checked, Hint, Level, Moment, Problem, Spot};
 use crate::reader::{self, News, Order, Project};
-use crate::ui::Act;
+use crate::ui::{Act, Leaf};
 use crate::window::frame;
 use crate::world::World;
 
@@ -101,6 +103,10 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
             }
             "prove" => { let mut p = rest.split(' '); prove(Path::new(p.next().unwrap_or_default()), p.next().and_then(|n| n.parse().ok()).unwrap_or(10), p.next().and_then(|n| n.parse().ok()).unwrap_or(1))?; }
             "past" => t.app().act(Act::Past),
+            // until the compiler is done, and then what it said and where that is on the map
+            "compiler" => { t.hear(|t| t.app().checking() || !t.app().heard())?; print!("{}", t.app().say_problems()); }
+            "problem" => { t.app().act(Act::Problem(rest != "back")); t.settle(); }
+            "page" => { t.app().act(Act::Leaf(match rest { "problems" => Leaf::Problems, "changes" => Leaf::Changes, "notes" => Leaf::Notes, "help" => Leaf::Help, _ => Leaf::Project })); t.settle(); }
             // half an evening later, without the evening
             "look" => t.app().act(Act::Looked(rest != "back")),
             "since" => t.app().act(Act::Since(match rest { "commit" => Since::Commit, "main" => Since::Main, "looked" => Since::Looked, rev => Since::At(rev.into(), rev.into()) })),
@@ -119,11 +125,34 @@ fn key(words: &str) -> (Press, Held) {
     for word in words.split(' ') {
         match word {
             "ctrl" => held.ctrl = true, "shift" => held.shift = true, "alt" => held.alt = true,
-            "Escape" => key = Press::Escape, "Enter" => key = Press::Enter, "Backspace" => key = Press::Backspace, "Left" => key = Press::Left, "Right" => key = Press::Right, "Up" => key = Press::Up, "Down" => key = Press::Down, "Home" => key = Press::Home, "Space" => key = Press::Char(' '), "Tab" => key = Press::Tab, "F5" => key = Press::F5,
+            "Escape" => key = Press::Escape, "F8" => key = Press::F8, "Enter" => key = Press::Enter, "Backspace" => key = Press::Backspace, "Left" => key = Press::Left, "Right" => key = Press::Right, "Up" => key = Press::Up, "Down" => key = Press::Down, "Home" => key = Press::Home, "Space" => key = Press::Char(' '), "Tab" => key = Press::Tab, "F5" => key = Press::F5,
             other => if let Some(c) = other.chars().next() { key = Press::Char(c); },
         }
     }
     (key, held)
+}
+
+// what a compiler could say, about any place at all: also lines that aren't there, and columns behind the end
+fn made_up(map: &crate::data::Map, next: &mut impl FnMut(usize) -> usize) -> Checked {
+    let moments = [None, None, Some(Moment::Start), Some(Moment::Trouble), Some(Moment::Needed)];
+    let words = ["", "borrowed here", "ă 🦀 `x`", "a very long sentence about this place that goes on and on and says nothing that helps you understand what is wrong with it"];
+    let mut list = Vec::new();
+    for n in 0..[0, 1, 5, 300][next(4)] {
+        let spots = (0..next(5)).map(|i| {
+            let tile = &map.tiles[next(map.tiles.len())];
+            let line = next(tile.code.len() + 2);
+            let from = next(60);
+            Spot {
+                file: if next(9) == 0 { "/somewhere/else.rs".into() } else { map.files[tile.file].path.clone() }, line: tile.line + line, from, to: from + next(50), words: words[next(words.len())].into(), main: i == 0, moment: moments[next(5)],
+                text: if next(6) == 0 { "use a::b;".into() } else { format!("    {}", tile.code.get(line).map_or("", String::as_str)) },
+            }
+        }).collect();
+        list.push(Problem {
+            key: format!("{}", next(400) * 1000 + n), level: if next(3) == 0 { Level::Error } else { Level::Warning }, code: [None, Some("E0502".to_string()), Some("unused".into())][next(3)].clone(), what: words[next(words.len())].into(), spots,
+            hints: vec![Hint { words: words[next(words.len())].into(), code: vec![String::new(), "let a = `1`;".into()] }], all: "error\n\n  --> here".into(),
+        });
+    }
+    Checked { ran: next(5) > 0, trouble: ["", "", "no Cargo.toml"][next(3)].into(), list, left: vec!["one".into()] }
 }
 
 const MAY: &str = ".strata-may-write-here"; // a copy that's only there to be changed
@@ -252,7 +281,13 @@ impl Test {
         self.start();
         let mut open = 0;
         for tab in &mut self.desk.tabs { tab.app.wishes.retain(|w| !matches!(w, Wish::Story { .. })); open += tab.app.wishes.iter().filter(|w| matches!(w, Wish::Since(_) | Wish::Looked(_))).count(); }
-        for (_, root, wish) in self.desk.wishes() { if wish == Wish::Past { self.app().past(changes::past(&root)); self.settle(); } }
+        for (_, root, wish) in self.desk.wishes() {
+            match wish {
+                Wish::Past => { self.app().past(changes::past(&root)); self.settle(); }
+                Wish::Explain(code) => { let text = compiler::explain(&root, &code); self.app().news(News::Explained(code, text)); self.settle(); }
+                _ => {}
+            }
+        }
         while open > 0 || self.desk.tabs.iter().any(|t| t.app.reading) {
             let (id, news) = self.news.recv_timeout(Duration::from_secs(600)).map_err(|_| "nobody answers")?;
             let reading = self.desk.tabs.iter().any(|t| t.id == id && t.app.reading);
@@ -260,6 +295,14 @@ impl Test {
             self.desk.news(id, news);
             if open == 0 { self.settle(); }
         }
+        Ok(())
+    }
+    fn hear(&mut self, wait: impl Fn(&mut Self) -> bool) -> Result<(), String> {
+        while wait(self) {
+            let (id, news) = self.news.recv_timeout(Duration::from_secs(600)).map_err(|_| "nobody answers")?;
+            self.desk.news(id, news);
+        }
+        self.settle();
         Ok(())
     }
     fn paint(&mut self) -> (bool, Vec<crate::gpu::Shape>) { frame(&mut self.desk, &mut self.painter, self.scale, self.w, self.h, self.now) }
@@ -314,7 +357,7 @@ impl Test {
                 if mode.is_some() { self.app().set_mode(mode); }
                 let never = |_: usize| false;
                 let app = self.app();
-                let panel = Panel::new(&app.view, app.tests, &never);
+                let panel = Panel { leaf: Leaf::Here, page: None, ..app.panel(&never) };
                 let strip = if app.strip.open { app.strip.words(&app.view, &panel).concat() } else { String::new() };
                 said.insert(format!("{name} {word}"), { let words = self.said(); serde_json::json!([words, strip]) });
             }
@@ -330,7 +373,7 @@ impl Test {
             self.app().set_mode(Some(mode));
             let never = |_: usize| false;
             let app = self.app();
-                let panel = Panel::new(&app.view, app.tests, &never);
+                let panel = Panel { leaf: Leaf::Here, page: None, ..app.panel(&never) };
             let strip = if app.strip.open { app.strip.words(&app.view, &panel).concat() } else { String::new() };
             said.insert(format!("whole {name}"), { let words = if self.app().mode.is_some() { self.said() } else { String::new() }; serde_json::json!([words, strip]) });
             self.app().set_mode(None);
@@ -389,7 +432,7 @@ impl Test {
                 22 => self.desk.quit(),
                 14 => { let keys = [Press::Tab, Press::Char('t'), Press::Char('w'), Press::Char('1'), Press::Char('3'), Press::PageUp]; self.desk.key(keys[next(keys.len())], Held { ctrl: true, shift: next(2) == 0, alt: false }); }
                 _ => {
-                    let keys = [Press::Char('f'), Press::Char('t'), Press::Char('p'), Press::Char('u'), Press::Char('d'), Press::Char('w'), Press::Char('/'), Press::Escape, Press::Enter, Press::Backspace, Press::Up, Press::Down, Press::Left, Press::Right, Press::Char(' '), Press::PageDown, Press::Char('c'), Press::Char('c'), Press::Char('r'), Press::Char(' '), Press::F5];
+                    let keys = [Press::F8, Press::F8, Press::Char('f'), Press::Char('t'), Press::Char('p'), Press::Char('u'), Press::Char('d'), Press::Char('w'), Press::Char('/'), Press::Escape, Press::Enter, Press::Backspace, Press::Up, Press::Down, Press::Left, Press::Right, Press::Char(' '), Press::PageDown, Press::Char('c'), Press::Char('c'), Press::Char('r'), Press::Char(' '), Press::F5];
                     self.desk.key(keys[next(keys.len())], Held { shift: next(6) == 0, ..Held::default() });
                 }
             }
@@ -400,7 +443,7 @@ impl Test {
             // a new one is read in no time here, and something is always going on with the others
             let map = &others[next(others.len())];
             let tab = next(self.desk.tabs.len());
-            let news = match next(66) { 5 | 6 => Some(News::Updating), 7 => Some(News::Sure), 8 | 9 => Some(News::Compared(Box::new(World::new(map.clone())))), 0 | 1 => Some(News::Ready(Box::new(World::new(map.clone())))), 2 => Some(News::Changed(next(2) == 0)), 3 => Some(News::Problem("src/a.rs, line 3: expected something else than this ".repeat(next(9)))), 4 => Some(News::Reading("Reading…".into())), _ => None };
+            let news = match next(66) { 10..=12 => Some(News::Checked(Box::new(made_up(map, &mut next)))), 13 => Some(News::Checking), 14 => Some(News::Explained("E0502".into(), "# One\n\ntext `code`\n\n```\nlet a = 1;\n```\n".into())), 5 | 6 => Some(News::Updating), 7 => Some(News::Sure), 8 | 9 => Some(News::Compared(Box::new(World::new(map.clone())))), 0 | 1 => Some(News::Ready(Box::new(World::new(map.clone())))), 2 => Some(News::Changed(next(2) == 0)), 3 => Some(News::Problem("src/a.rs, line 3: expected something else than this ".repeat(next(9)))), 4 => Some(News::Reading("Reading…".into())), _ => None };
             if let Some((news, tab)) = news.zip(self.desk.tabs.get_mut(tab)) { tab.app.news(news); }
             if let Some(app) = self.desk.app().filter(|a| !a.ready) && next(3) > 0 { app.news(News::Ready(Box::new(World::new(map.clone())))); }
             self.now += next(300) as f64;

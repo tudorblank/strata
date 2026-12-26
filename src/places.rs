@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 
 // Files and folders are written differently on every system. In Strata a path of the project always has `/`, and only
 // this file knows about the rest
@@ -85,6 +86,24 @@ pub fn path() -> OsString {
 pub fn program(name: &str) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
     std::env::split_paths(&path()).find_map(|folder| endings.iter().map(|e| folder.join(format!("{name}{e}"))).find(|p| p.is_file()))
+}
+
+// Cargo writes only here, and not in the project. `lock`: a copy of its Cargo.lock. Without that cargo makes one when it isn't there, or
+// when you just wrote a new library in Cargo.toml
+pub fn own_target(command: &mut Command, folder: &Path, lock: &Path) {
+    command.env("CARGO_TARGET_DIR", folder).env("CARGO_BUILD_BUILD_DIR", folder).env("CARGO_RESOLVER_LOCKFILE_PATH", lock);
+}
+
+// Cargo starts other programs. This way they can all be stopped together. Windows does that by itself: cargo asks for it
+pub fn own_group(_command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(_command, 0);
+}
+// only for something that began with `own_group`
+pub fn end(process: &mut Child) {
+    #[cfg(unix)]
+    let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(process), rustix::process::Signal::KILL);
+    let _ = process.kill();
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ pub enum Ask {
     Text,   // the code with these words
     Crash, Unused, OnlyTests, Both,
     Arrow,  // the lines behind an arrow
+    Problem, // one thing the compiler says. `text`: which one
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -61,13 +62,14 @@ pub enum Data {
     List(Vec<What>, usize), // and how many it leaves out, because a macro says their name
     Pairs(Vec<(usize, usize)>), // arrows of the plan
     Arrow { a: Id, b: Id, found: Vec<(usize, Vec<usize>)> },
+    Problem(usize), // of the view's `problems`
 }
 
 const DIM: Color = color(0x696969);
 
 impl View {
     pub fn seen(&self, tile: usize) -> bool { self.plan.tiles[tile].is_some() }
-    fn light(&mut self, tile: usize, step: usize, side: Color) { if self.seen(tile) { self.lit.entry(tile).or_insert((step, side)); } }
+    pub fn light(&mut self, tile: usize, step: usize, side: Color) { if self.seen(tile) { self.lit.entry(tile).or_insert((step, side)); } }
     pub fn step_box(&self, step: Step) -> Option<Id> { match step.member { None => self.plan.tiles[step.tile], Some(m) => self.plan.member(step.tile, m) } }
 
     // the selected thing as a tile, or a member of one
@@ -162,6 +164,7 @@ impl View {
             Ask::Way => self.ask_way(mode),
             Ask::Impact => self.ask_impact(),
             Ask::Read => self.ask_read(mode.turned),
+            Ask::Problem => self.ask_problem(&mode.text),
             Ask::Text => {
                 let found = self.in_code(&mode.text);
                 if found.is_empty() { return None }
